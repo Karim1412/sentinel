@@ -27,8 +27,8 @@ class Oled {
     display.setCursor(0,44);display.print(v.eta);
     display.setCursor(0,56);display.print(v.footer);
     Wire.setClock(400000);
-    ready=writeOledFrame(Wire,0x3C,display.getBuffer(),1024);
-    return ready;
+    display.display();
+    return true;
   }
 };
 }

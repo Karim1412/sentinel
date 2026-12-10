@@ -1,121 +1,147 @@
 #pragma once
-#include <ArduinoJson.h>
-#include <stdio.h>
+// Markaz <-> Harris LoRa protocol: AES-128-GCM binary frames
+// (secure_frame.h) with the pairwise Markaz-Harris key. Plaintext JSON
+// alert/hello/ack frames are no longer accepted on the radio link.
+// This interface carries display/voice intentions, never an electrical
+// relay command: Harris shows the status, local Markaz rules decided it.
+#include <stdint.h>
+#include <string.h>
 #include "engine.h"
-#include "json_guard.h"
-#ifdef OUED_NATIVE
-#include <openssl/hmac.h>
-#else
-#include <mbedtls/md.h>
-#endif
+#include "secure_frame.h"
 
-// HMAC authenticates the Markaz->Haris status and ACK. It does not authenticate Raqib.
-// This interface carries display/voice intentions, never an electrical relay command.
 namespace haris {
-constexpr size_t MAX_FRAME=255;
+
 struct Message {
-  uint32_t boot=0, seq=0, ttl=0;
-  char nonce[17]={0};
-  oued::Status status=oued::UNKNOWN;
-  bool fresh=false, held=false, demo=false;
-  int32_t levelMm=-1, etaSec=-1;
+  uint32_t epoch = 0, counter = 0;   // Markaz boot epoch + frame counter (header)
+  uint32_t ttlMs = 0;
+  uint32_t challenge = 0;            // echo of the current Harris hello challenge
+  oued::Status status = oued::UNKNOWN;
+  bool fresh = false, held = false, tamper = false, demo = false;
+  int32_t levelMm = -1;              // level in 0.1 cm (legacy field name), -1 = unavailable
+  int32_t etaSec = -1;
 };
-struct Ack { uint32_t boot=0,seq=0; bool displayed=false,played=false; char nonce[17]={0}; };
-inline bool nonceValid(const char *s) {
-  if(!s||strlen(s)!=16)return false;
-  for(unsigned i=0;i<16;i++)if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f')))return false;
-  return true;
+struct Ack {
+  uint32_t ackedEpoch = 0, ackedCounter = 0;
+  bool displayed = false, played = false;
+};
+
+inline size_t encodeAlert(const Message &m, const uint8_t key[oued_sec::KEY_SIZE],
+                          uint8_t *out, size_t capacity) {
+  if (!m.ttlMs || m.ttlMs > 300000 || !m.challenge) return 0;
+  oued_sec::AlertPayload a;
+  a.status = uint8_t(m.status <= oued::OVERFLOW ? m.status : oued::UNKNOWN);
+  a.flags = uint8_t((m.fresh ? oued_sec::ALERT_FLAG_FRESH : 0) |
+                    (m.held ? oued_sec::ALERT_FLAG_HELD : 0) |
+                    (m.tamper ? oued_sec::ALERT_FLAG_TAMPER : 0) |
+                    (m.demo ? oued_sec::ALERT_FLAG_DEMO : 0));
+  a.levelX10 = (m.levelMm >= 0 && m.levelMm <= 4000) ? int16_t(m.levelMm) : int16_t(-32768);
+  a.etaSec = (m.etaSec >= 0 && m.etaSec <= 1800) ? int16_t(m.etaSec) : int16_t(-1);
+  a.ttlSec = uint16_t((m.ttlMs + 999) / 1000);
+  a.challenge = m.challenge;
+  uint8_t plain[oued_sec::ALERT_PAYLOAD];
+  oued_sec::packAlert(a, plain);
+  const oued_sec::Header header{oued_sec::NODE_MARKAZ, oued_sec::MSG_ALERT, m.epoch, m.counter};
+  size_t outLen = 0;
+  return oued_sec::seal(key, header, plain, sizeof(plain), out, capacity, outLen) ? outLen : 0;
 }
-inline bool mac(const char *text, const uint8_t key[32], char output[33]) {
-  unsigned char digest[32];
-#ifdef OUED_NATIVE
-  unsigned n=0; if(!HMAC(EVP_sha256(),key,32,(const unsigned char*)text,strlen(text),digest,&n) || n!=32) return false;
-#else
-  if(mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),key,32,(const unsigned char*)text,strlen(text),digest)) return false;
-#endif
-  for(unsigned i=0;i<16;i++) snprintf(output+i*2,3,"%02x",digest[i]);
-  output[32]=0; return true;
+
+// Verify tag -> anti-replay (epoch/counter) -> plausibility, in that order.
+// The guard is updated only by a frame that passed the GCM tag check.
+inline oued_sec::Reject decodeAlert(const uint8_t *data, size_t n,
+                                    const uint8_t key[oued_sec::KEY_SIZE],
+                                    oued_sec::ReplayGuard &guard, Message &m) {
+  uint8_t plain[oued_sec::ALERT_PAYLOAD];
+  size_t plainLen = 0;
+  oued_sec::Header header;
+  oued_sec::Reject reject = oued_sec::Reject::None;
+  if (!oued_sec::open(key, data, n, plain, sizeof(plain), plainLen, header, reject)) return reject;
+  if (header.node != oued_sec::NODE_MARKAZ || header.type != oued_sec::MSG_ALERT)
+    return oued_sec::Reject::BadTypeOrNode;
+  bool advanced = false, checkpoint = false;
+  reject = guard.check(header, advanced, checkpoint);
+  if (reject != oued_sec::Reject::None) return reject;
+  oued_sec::AlertPayload a;
+  if (!oued_sec::unpackAlert(plain, a)) return oued_sec::Reject::Implausible;
+  m = Message();
+  m.epoch = header.epoch;
+  m.counter = header.counter;
+  m.status = oued::Status(a.status);
+  m.fresh = (a.flags & oued_sec::ALERT_FLAG_FRESH) != 0;
+  m.held = (a.flags & oued_sec::ALERT_FLAG_HELD) != 0;
+  m.tamper = (a.flags & oued_sec::ALERT_FLAG_TAMPER) != 0;
+  m.demo = (a.flags & oued_sec::ALERT_FLAG_DEMO) != 0;
+  m.levelMm = a.levelX10 == -32768 ? -1 : a.levelX10;
+  m.etaSec = a.etaSec;
+  m.ttlMs = uint32_t(a.ttlSec) * 1000;
+  m.challenge = a.challenge;
+  return oued_sec::Reject::None;
 }
-inline bool equal(const char *a,const char *b) {
-  if(!a||!b||strlen(a)!=32||strlen(b)!=32) return false;
-  unsigned d=0; for(unsigned i=0;i<32;i++) d|=a[i]^b[i]; return d==0;
+
+inline size_t encodeHello(uint32_t challenge, const uint8_t key[oued_sec::KEY_SIZE],
+                          uint32_t epoch, uint32_t counter,
+                          uint8_t *out, size_t capacity) {
+  if (!challenge) return 0;
+  uint8_t plain[oued_sec::HELLO_PAYLOAD];
+  oued_sec::packHello(challenge, plain);
+  const oued_sec::Header header{oued_sec::NODE_HARRIS, oued_sec::MSG_HELLO, epoch, counter};
+  size_t outLen = 0;
+  return oued_sec::seal(key, header, plain, sizeof(plain), out, capacity, outLen) ? outLen : 0;
 }
-inline void canonical(const Message &m,char *text,size_t n) {
-  snprintf(text,n,"OUED3|alert|markaz|haris|%lu|%lu|%u|%u|%u|%ld|%ld|%lu|%u|%s",
-    (unsigned long)m.boot,(unsigned long)m.seq,unsigned(m.status),m.fresh,m.held,
-    (long)m.levelMm,(long)m.etaSec,(unsigned long)m.ttl,m.demo,m.nonce);
+
+inline oued_sec::Reject decodeHello(const uint8_t *data, size_t n,
+                                    const uint8_t key[oued_sec::KEY_SIZE],
+                                    oued_sec::ReplayGuard &guard, uint32_t &challenge,
+                                    bool *epochAdvanced = nullptr, bool *checkpointDue = nullptr) {
+  uint8_t plain[oued_sec::HELLO_PAYLOAD];
+  size_t plainLen = 0;
+  oued_sec::Header header;
+  oued_sec::Reject reject = oued_sec::Reject::None;
+  if (!oued_sec::open(key, data, n, plain, sizeof(plain), plainLen, header, reject)) return reject;
+  if (header.node != oued_sec::NODE_HARRIS || header.type != oued_sec::MSG_HELLO)
+    return oued_sec::Reject::BadTypeOrNode;
+  bool advanced = false, checkpoint = false;
+  reject = guard.check(header, advanced, checkpoint);
+  if (epochAdvanced) *epochAdvanced = advanced;
+  if (checkpointDue) *checkpointDue = checkpoint;
+  if (reject != oued_sec::Reject::None) return reject;
+  challenge = oued_sec::unpackHello(plain);
+  return challenge ? oued_sec::Reject::None : oued_sec::Reject::Implausible;
 }
-inline void canonical(const Ack &a,char *text,size_t n) {
-  snprintf(text,n,"OUED3|ack|haris|markaz|%lu|%lu|%u|%u|%s",(unsigned long)a.boot,(unsigned long)a.seq,a.displayed,a.played,a.nonce);
+
+inline size_t encodeAck(const Ack &ack, const uint8_t key[oued_sec::KEY_SIZE],
+                        uint32_t epoch, uint32_t counter,
+                        uint8_t *out, size_t capacity) {
+  uint8_t flags = uint8_t((ack.displayed ? oued_sec::ACK_FLAG_DISPLAYED : 0) |
+                          (ack.played ? oued_sec::ACK_FLAG_PLAYED : 0));
+  uint8_t plain[oued_sec::ACK_PAYLOAD];
+  oued_sec::packAck(ack.ackedCounter, ack.ackedEpoch, flags, plain);
+  const oued_sec::Header header{oued_sec::NODE_HARRIS, oued_sec::MSG_ACK, epoch, counter};
+  size_t outLen = 0;
+  return oued_sec::seal(key, header, plain, sizeof(plain), out, capacity, outLen) ? outLen : 0;
 }
-inline size_t encode(const Message &m, const uint8_t key[32],char *output,size_t capacity) {
-  if(!nonceValid(m.nonce))return 0;
-  char text[200],tag[33]; canonical(m,text,sizeof(text)); if(!mac(text,key,tag)) return 0;
-  StaticJsonDocument<768> d;
-  d["v"]=3;d["t"]="alert";d["b"]=m.boot;d["q"]=m.seq;d["s"]=unsigned(m.status);
-  d["f"]=m.fresh;d["h"]=m.held;d["l_mm"]=m.levelMm;d["eta_s"]=m.etaSec;
-  d["ttl_ms"]=m.ttl;d["demo"]=m.demo;d["voice"]=oued::voice(m.status,m.fresh);d["n"]=m.nonce;d["mac"]=tag;
-  size_t n=measureJson(d); if(n>MAX_FRAME||n>=capacity||d.overflowed()) return 0;
-  return serializeJson(d,output,capacity);
+
+inline oued_sec::Reject decodeAck(const uint8_t *data, size_t n,
+                                  const uint8_t key[oued_sec::KEY_SIZE],
+                                  oued_sec::ReplayGuard &guard, Ack &ack,
+                                  bool *epochAdvanced = nullptr, bool *checkpointDue = nullptr) {
+  uint8_t plain[oued_sec::ACK_PAYLOAD];
+  size_t plainLen = 0;
+  oued_sec::Header header;
+  oued_sec::Reject reject = oued_sec::Reject::None;
+  if (!oued_sec::open(key, data, n, plain, sizeof(plain), plainLen, header, reject)) return reject;
+  if (header.node != oued_sec::NODE_HARRIS || header.type != oued_sec::MSG_ACK)
+    return oued_sec::Reject::BadTypeOrNode;
+  bool advanced = false, checkpoint = false;
+  reject = guard.check(header, advanced, checkpoint);
+  if (epochAdvanced) *epochAdvanced = advanced;
+  if (checkpointDue) *checkpointDue = checkpoint;
+  if (reject != oued_sec::Reject::None) return reject;
+  uint8_t flags = 0;
+  if (!oued_sec::unpackAck(plain, ack.ackedCounter, ack.ackedEpoch, flags))
+    return oued_sec::Reject::Implausible;
+  ack.displayed = (flags & oued_sec::ACK_FLAG_DISPLAYED) != 0;
+  ack.played = (flags & oued_sec::ACK_FLAG_PLAYED) != 0;
+  return oued_sec::Reject::None;
 }
-inline bool uintField(JsonVariantConst v,uint32_t max=UINT32_MAX) {
-  return !v.is<bool>() && !v.isNull() && v.is<double>() && oued::finite(v.as<double>()) &&
-    v.as<double>()>=0 && v.as<double>()<=max && floor(v.as<double>())==v.as<double>();
-}
-inline bool signedField(JsonVariantConst v,int32_t lo,int32_t hi) {
-  return !v.is<bool>() && !v.isNull() && v.is<double>() && oued::finite(v.as<double>()) &&
-    v.as<double>()>=lo && v.as<double>()<=hi && floor(v.as<double>())==v.as<double>();
-}
-inline bool decode(const char *data,size_t n,const uint8_t key[32],Message &m) {
-  if(!oued::flatJson(data,n))return false;
-  StaticJsonDocument<768>d;
-  if(deserializeJson(d,data,n,DeserializationOption::NestingLimit(1))||d["v"]!=3||d["t"]!="alert")return false;
-  if(!uintField(d["b"])||!uintField(d["q"])||!uintField(d["s"],5)||!uintField(d["ttl_ms"],180000)||
-     !d["f"].is<bool>()||!d["h"].is<bool>()||!d["demo"].is<bool>()||
-     !signedField(d["l_mm"],-1,4000)||!signedField(d["eta_s"],-1,1800))return false;
-  m.boot=d["b"];m.seq=d["q"];m.status=oued::Status(d["s"].as<unsigned>());m.fresh=d["f"];m.held=d["h"];
-  m.levelMm=d["l_mm"];m.etaSec=d["eta_s"];m.ttl=d["ttl_ms"];m.demo=d["demo"];
-  if(!m.boot||!m.seq||!m.ttl||d["voice"]!=oued::voice(m.status,m.fresh)||!nonceValid(d["n"]))return false;
-  strcpy(m.nonce,d["n"]);
-  char text[200],tag[33];canonical(m,text,sizeof(text));return mac(text,key,tag)&&equal(tag,d["mac"]);
-}
-inline size_t encodeAck(const Ack &a,const uint8_t key[32],char *output,size_t capacity) {
-  if(!nonceValid(a.nonce))return 0;
-  char text[150],tag[33];canonical(a,text,sizeof(text));if(!mac(text,key,tag))return 0;
-  StaticJsonDocument<384>d;d["v"]=3;d["t"]="ack";d["b"]=a.boot;d["q"]=a.seq;
-  d["displayed"]=a.displayed;d["played"]=a.played;d["n"]=a.nonce;d["mac"]=tag;
-  if(measureJson(d)>MAX_FRAME||measureJson(d)>=capacity)return 0;
-  return serializeJson(d,output,capacity);
-}
-inline bool decodeAck(const char *data,size_t n,const uint8_t key[32],Ack &a) {
-  if(!oued::flatJson(data,n))return false;
-  StaticJsonDocument<384>d;
-  if(deserializeJson(d,data,n,DeserializationOption::NestingLimit(1))||d["v"]!=3||d["t"]!="ack"||
-     !uintField(d["b"])||!uintField(d["q"])||!d["displayed"].is<bool>()||!d["played"].is<bool>()||!nonceValid(d["n"]))return false;
-  a.boot=d["b"];a.seq=d["q"];a.displayed=d["displayed"];a.played=d["played"];strcpy(a.nonce,d["n"]);
-  char text[150],tag[33];canonical(a,text,sizeof(text));return mac(text,key,tag)&&equal(tag,d["mac"]);
-}
-inline size_t encodeHello(const char *nonce,const uint8_t key[32],char *output,size_t capacity) {
-  if(!nonceValid(nonce))return 0;
-  char text[80],tag[33];snprintf(text,sizeof(text),"OUED3|hello|haris|markaz|%s",nonce);if(!mac(text,key,tag))return 0;
-  StaticJsonDocument<256>d;d["v"]=3;d["t"]="hello";d["n"]=nonce;d["mac"]=tag;
-  if(measureJson(d)>=capacity)return 0;
-  return serializeJson(d,output,capacity);
-}
-inline bool decodeHello(const char *data,size_t n,const uint8_t key[32],char output[17],const char **reason=nullptr) {
-  if(reason)*reason="invalid_json";
-  if(!oued::flatJson(data,n))return false;
-  StaticJsonDocument<256>d;
-  if(deserializeJson(d,data,n,DeserializationOption::NestingLimit(1)))return false;
-  if(reason)*reason="wrong_version_or_type";
-  if(d["v"]!=3||d["t"]!="hello")return false;
-  if(reason)*reason="invalid_nonce";
-  if(!nonceValid(d["n"]))return false;
-  char text[80],tag[33];snprintf(text,sizeof(text),"OUED3|hello|haris|markaz|%s",d["n"].as<const char*>());
-  if(reason)*reason="hmac_failed";
-  if(!mac(text,key,tag))return false;
-  if(reason)*reason="authentication_failed";
-  if(!equal(tag,d["mac"]))return false;
-  strcpy(output,d["n"]);if(reason)*reason="ok";return true;
-}
-}
+
+} // namespace haris

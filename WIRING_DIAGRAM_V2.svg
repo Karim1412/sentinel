@@ -1,0 +1,314 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2600" height="1750" viewBox="0 0 2600 1750">
+<rect x="0" y="0" width="2600" height="1750" rx="0" fill="#FAFCFD" stroke="none" stroke-width="0" opacity="1"/>
+<rect x="0" y="0" width="2600" height="118" rx="0" fill="#102A43" stroke="none" stroke-width="0" opacity="1"/>
+<text x="35" y="52" font-size="38" font-weight="800" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >OUED SENTINEL v2 — 3 BOARDS + PC DISPLAY (Harris speaker finished)</text>
+<text x="35" y="92" font-size="22" font-weight="normal" fill="#BFD9FE" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >Markaz DECIDES  •  PC displays/records ONLY  •  Harris plays voice alerts via MAX98357A speaker</text>
+<path d="M 1240,96 L 1282,96" fill="none" stroke="#C62828" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1290" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >5V/3.3V</text>
+<path d="M 1442,96 L 1484,96" fill="none" stroke="#263238" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1492" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GND</text>
+<path d="M 1596,96 L 1638,96" fill="none" stroke="#E65100" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1646" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >ADC</text>
+<path d="M 1750,96 L 1792,96" fill="none" stroke="#1565C0" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1800" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >I2S/digital</text>
+<path d="M 2000,96 L 2042,96" fill="none" stroke="#6A1B9A" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="2050" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >I2C</text>
+<path d="M 2154,96 L 2196,96" fill="none" stroke="#2E7D32" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="2204" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >LoRa</text>
+<path d="M 2320,96 L 2362,96" fill="none" stroke="#00838F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="2370" y="104" font-size="19" font-weight="600" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >Wi-Fi/MQTT</text>
+<rect x="30" y="130" width="1050" height="1090" rx="18" fill="#FFF8E6" stroke="#8D5A00" stroke-width="3" opacity="1"/>
+<text x="555.0" y="172" font-size="30" font-weight="800" fill="#8D5A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >① RAQIB — field sensor node (at the water)</text>
+<rect x="1330" y="130" width="500" height="1090" rx="18" fill="#EAF2FF" stroke="#14406B" stroke-width="3" opacity="1"/>
+<text x="1580.0" y="172" font-size="30" font-weight="800" fill="#14406B" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >② MARKAZ — gateway / brain</text>
+<rect x="2100" y="130" width="470" height="1090" rx="18" fill="#EDF7EC" stroke="#2E7D32" stroke-width="3" opacity="1"/>
+<text x="2335.0" y="172" font-size="30" font-weight="800" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >③ PC + HARRIS</text>
+<rect x="380" y="185" width="340" height="145" rx="12" fill="#FFE3B3" stroke="#8D5A00" stroke-width="3" opacity="1"/>
+<text x="550" y="222" font-size="25" font-weight="800" fill="#5D3A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >HC-SR04 ultrasonic</text>
+<text x="400" y="254" font-size="20" font-weight="600" fill="#102027" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VCC ● 5V only      GND ● common</text>
+<text x="400" y="278" font-size="20" font-weight="600" fill="#102027" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >TRIG ● ◀ GPIO4</text>
+<text x="400" y="302" font-size="20" font-weight="600" fill="#102027" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >ECHO ● 5V out ──▶ divider ──▶ GPIO5</text>
+<text x="550" y="322" font-size="17" font-weight="normal" fill="#8D5A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >faces the water ↓ measures DISTANCE cm</text>
+<rect x="760" y="185" width="270" height="145" rx="12" fill="white" stroke="#2E7D32" stroke-width="3" opacity="1"/>
+<text x="895" y="218" font-size="20" font-weight="800" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >LoRa antenna ⚠</text>
+<text x="895" y="244" font-size="17" font-weight="700" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >CONNECT BEFORE TX</text>
+<path d="M 895,325 L 895,262" fill="none" stroke="#2E7D32" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="895" cy="325" r="7" fill="#2E7D32" stroke="white" stroke-width="2"/>
+<circle cx="895" cy="262" r="7" fill="#2E7D32" stroke="white" stroke-width="2"/>
+<rect x="750" y="355" width="285" height="175" rx="12" fill="#FFF3E0" stroke="#C62828" stroke-width="3" opacity="1"/>
+<text x="892" y="382" font-size="21" font-weight="800" fill="#C62828" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >ECHO voltage divider ⚠</text>
+<path d="M 835,395 L 849,399.5 L 821,411.5 L 849,423.5 L 821,435.5 L 835,440" fill="none" stroke="#C62828" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 835,468 L 849,472.5 L 821,484.5 L 849,496.5 L 821,508.5 L 835,513" fill="none" stroke="#C62828" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 835,388 L 835,395" fill="none" stroke="#C62828" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 835,440 L 835,468" fill="none" stroke="#C62828" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 835,513 L 835,518" fill="none" stroke="#263238" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="852" y="422" font-size="19" font-weight="700" fill="#C62828" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >R upper</text>
+<text x="852" y="495" font-size="19" font-weight="700" fill="#C62828" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >R lower</text>
+<text x="892" y="522" font-size="17" font-weight="700" fill="#5D3A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >node ──▶ GPIO5</text>
+<path d="M 720,318 L 835,318 L 835,388" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 835,454 L 720,454 L 640,505" fill="none" stroke="#E65100" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 470,330 L 470,505" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 470,505 L 462,489" stroke="#1565C0" stroke-width="4" fill="none" stroke-linecap="round"/>
+<path d="M 470,505 L 478,489" stroke="#1565C0" stroke-width="4" fill="none" stroke-linecap="round"/>
+<text x="482" y="415" font-size="19" font-weight="700" fill="#1565C0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >TRIG → GPIO4</text>
+<text x="722" y="430" font-size="17" font-weight="700" fill="#E65100" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >divider out</text>
+<rect x="390" y="505" width="340" height="545" rx="16" fill="#173A5E" stroke="#0B2440" stroke-width="3" opacity="1"/>
+<text x="560" y="548" font-size="24" font-weight="800" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >HELTEC WiFi LoRa32 V3</text>
+<text x="560" y="578" font-size="22" font-weight="700" fill="#BFD9FE" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >ESP32-S3 — RAQIB</text>
+<rect x="468" y="738" width="222" height="152" rx="10" fill="#2E5A88" stroke="#9CC3E5" stroke-width="2" opacity="1"/>
+<text x="579" y="772" font-size="17" font-weight="800" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SX1262 LoRa (ONBOARD)</text>
+<text x="480" y="800" font-size="17" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >internal SPI only</text>
+<text x="480" y="824" font-size="17" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >NSS=8  DIO1=14</text>
+<text x="480" y="848" font-size="17" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >RST=12  BUSY=13</text>
+<text x="480" y="872" font-size="17" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SPI.begin(9, 11, 10, 8)</text>
+<text x="560" y="955" font-size="18" font-weight="700" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >USB-C: 5V power + flash + serial</text>
+<text x="560" y="985" font-size="17" font-weight="normal" fill="#BFD9FE" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >115200 baud • cmds: s read, u US on/off</text>
+<text x="560" y="1025" font-size="18" font-weight="700" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >ANT port ▲ antenna</text>
+<circle cx="390" cy="522" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="404" y="529" font-size="19" font-weight="800" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO2</text>
+<circle cx="390" cy="675" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="404" y="682" font-size="19" font-weight="800" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO3</text>
+<circle cx="390" cy="810" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="404" y="817" font-size="19" font-weight="800" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO6</text>
+<circle cx="390" cy="855" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="404" y="862" font-size="19" font-weight="800" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO7</text>
+<circle cx="390" cy="900" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="404" y="907" font-size="19" font-weight="800" fill="white" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO41</text>
+<text x="480" y="496" font-size="19" font-weight="800" fill="#8D5A00" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO4</text>
+<text x="650" y="496" font-size="19" font-weight="800" fill="#8D5A00" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GPIO5</text>
+<circle cx="470" cy="505" r="6" fill="white" stroke="white" stroke-width="2"/>
+<circle cx="640" cy="505" r="6" fill="white" stroke="white" stroke-width="2"/>
+<circle cx="730" cy="596" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="716" y="603" font-size="18" font-weight="800" fill="white" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" >3V3</text>
+<circle cx="730" cy="632" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="716" y="639" font-size="18" font-weight="800" fill="white" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" >SDA 17</text>
+<circle cx="730" cy="668" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="716" y="675" font-size="18" font-weight="800" fill="white" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" >SCL 18</text>
+<circle cx="730" cy="704" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="716" y="711" font-size="18" font-weight="800" fill="white" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" >RST 21</text>
+<circle cx="730" cy="740" r="6" fill="white" stroke="white" stroke-width="2"/>
+<text x="716" y="747" font-size="18" font-weight="800" fill="white" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" >PWR 36</text>
+<rect x="45" y="465" width="240" height="110" rx="12" fill="#FFFFFF" stroke="#8D5A00" stroke-width="3" opacity="1"/>
+<text x="165" y="497" font-size="22" font-weight="800" fill="#4A2E00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Rain plate module</text>
+<text x="165" y="523" font-size="17" font-weight="normal" fill="#8D5A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >AO = wetness (raw ADC)</text>
+<rect x="45" y="615" width="240" height="110" rx="12" fill="#FFFFFF" stroke="#8D5A00" stroke-width="3" opacity="1"/>
+<text x="165" y="647" font-size="22" font-weight="800" fill="#4A2E00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Soil moisture probe</text>
+<text x="165" y="673" font-size="17" font-weight="normal" fill="#8D5A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >AO = raw ADC (not %)</text>
+<rect x="45" y="765" width="240" height="175" rx="12" fill="#FFFFFF" stroke="#8D5A00" stroke-width="3" opacity="1"/>
+<text x="165" y="797" font-size="22" font-weight="800" fill="#4A2E00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >INMP441 microphone</text>
+<text x="165" y="823" font-size="17" font-weight="normal" fill="#8D5A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >I2S 16 kHz • 32-bit left</text>
+<path d="M 285,488 L 390,488" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="488" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<circle cx="390" cy="488" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<text x="337" y="480" font-size="17" font-weight="700" fill="#C62828" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >3V3</text>
+<path d="M 285,522 L 390,522" fill="none" stroke="#E65100" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="522" r="7" fill="#E65100" stroke="white" stroke-width="2"/>
+<path d="M 285,556 L 390,556" fill="none" stroke="#263238" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="556" r="7" fill="#263238" stroke="white" stroke-width="2"/>
+<text x="337" y="548" font-size="17" font-weight="700" fill="#263238" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >GND</text>
+<rect x="282.8" y="489.0" width="108.39999999999999" height="32" rx="10" fill="white" stroke="#E65100" stroke-width="2" opacity="1"/>
+<text x="337" y="511.48" font-size="18" font-weight="700" fill="#E65100" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >AO→GPIO2</text>
+<path d="M 285,638 L 390,638" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="638" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<text x="337" y="630" font-size="17" font-weight="700" fill="#C62828" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >3V3</text>
+<path d="M 285,675 L 390,675" fill="none" stroke="#E65100" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="675" r="7" fill="#E65100" stroke="white" stroke-width="2"/>
+<path d="M 285,712 L 390,712" fill="none" stroke="#263238" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="712" r="7" fill="#263238" stroke="white" stroke-width="2"/>
+<text x="337" y="704" font-size="17" font-weight="700" fill="#263238" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >GND</text>
+<rect x="282.8" y="642.0" width="108.39999999999999" height="32" rx="10" fill="white" stroke="#E65100" stroke-width="2" opacity="1"/>
+<text x="337" y="664.48" font-size="18" font-weight="700" fill="#E65100" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >AO→GPIO3</text>
+<path d="M 285,786 L 390,786" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="786" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<circle cx="390" cy="786" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<text x="337" y="779" font-size="16" font-weight="700" fill="#C62828" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >3V3</text>
+<path d="M 285,810 L 390,810" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="810" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<circle cx="390" cy="810" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<text x="337" y="803" font-size="16" font-weight="700" fill="#1565C0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SCK→6</text>
+<path d="M 285,855 L 390,855" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="855" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<circle cx="390" cy="855" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<text x="337" y="848" font-size="16" font-weight="700" fill="#1565C0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >WS→7</text>
+<path d="M 285,900 L 390,900" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="900" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<circle cx="390" cy="900" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<text x="337" y="893" font-size="16" font-weight="700" fill="#1565C0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SD→41</text>
+<path d="M 285,928 L 390,928" fill="none" stroke="#263238" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="285" cy="928" r="7" fill="#263238" stroke="white" stroke-width="2"/>
+<circle cx="390" cy="928" r="7" fill="#263238" stroke="white" stroke-width="2"/>
+<text x="337" y="921" font-size="16" font-weight="700" fill="#263238" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >L/R=GND</text>
+<text x="60" y="548" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VCC  AO  GND  (DO: n/c)</text>
+<text x="60" y="698" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VCC  AO  GND</text>
+<text x="60" y="848" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VDD SCK WS SD L/R GND</text>
+<rect x="795" y="545" width="250" height="210" rx="12" fill="#F3E8FF" stroke="#6A1B9A" stroke-width="3" opacity="1"/>
+<text x="920" y="580" font-size="22" font-weight="800" fill="#4A148C" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SSD1306 OLED 128×64</text>
+<path d="M 730,596 L 795,596" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="795" cy="596" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<text x="810" y="603" font-size="19" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VCC ● 3V3</text>
+<path d="M 730,632 L 795,632" fill="none" stroke="#6A1B9A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="795" cy="632" r="7" fill="#6A1B9A" stroke="white" stroke-width="2"/>
+<text x="810" y="639" font-size="19" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SDA ● GPIO17</text>
+<path d="M 730,668 L 795,668" fill="none" stroke="#6A1B9A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="795" cy="668" r="7" fill="#6A1B9A" stroke="white" stroke-width="2"/>
+<text x="810" y="675" font-size="19" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SCL ● GPIO18</text>
+<path d="M 730,704 L 795,704" fill="none" stroke="#78909C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="795" cy="704" r="7" fill="#78909C" stroke="white" stroke-width="2"/>
+<text x="810" y="711" font-size="19" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >RST ● GPIO21</text>
+<path d="M 730,740 L 795,740" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="795" cy="740" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<text x="810" y="747" font-size="19" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >PWR ● GPIO36 LOW=on</text>
+<text x="920" y="782" font-size="16" font-weight="normal" fill="#6A1B9A" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Wire.begin(17,18) • addr 0x3C</text>
+<text x="515" y="1145" font-size="21" font-weight="800" fill="#8D5A00" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Raqib has NO Wi-Fi / NO MQTT — LoRa TX only, every ~10–11 s</text>
+<path d="M 1045,255 L 1295,255" fill="none" stroke="#2E7D32" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 1295,255 L 1279,263" stroke="#2E7D32" stroke-width="6" fill="none" stroke-linecap="round"/>
+<path d="M 1295,255 L 1279,247" stroke="#2E7D32" stroke-width="6" fill="none" stroke-linecap="round"/>
+<text x="1170" y="215" font-size="24" font-weight="800" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >LoRa TX →</text>
+<text x="1170" y="242" font-size="19" font-weight="700" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >JSON ≤255B</text>
+<rect x="1420" y="185" width="250" height="135" rx="12" fill="white" stroke="#2E7D32" stroke-width="3" opacity="1"/>
+<path d="M 1545,320 L 1545,225" fill="none" stroke="#2E7D32" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="1545" cy="320" r="7" fill="#2E7D32" stroke="white" stroke-width="2"/>
+<text x="1545" y="302" font-size="18" font-weight="700" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >LoRa antenna ⚠</text>
+<rect x="1435" y="330" width="360" height="545" rx="16" fill="#173A5E" stroke="#0B2440" stroke-width="3" opacity="1"/>
+<text x="1615" y="375" font-size="23" font-weight="800" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >HELTEC WiFi LoRa32 V3</text>
+<text x="1615" y="405" font-size="21" font-weight="700" fill="#BFD9FE" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >ESP32-S3 — MARKAZ</text>
+<rect x="1460" y="440" width="310" height="170" rx="10" fill="#2E5A88" stroke="#9CC3E5" stroke-width="2" opacity="1"/>
+<text x="1615" y="475" font-size="20" font-weight="800" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SX1262 LoRa (ONBOARD)</text>
+<text x="1475" y="508" font-size="18" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >NSS=8 DIO1=14 RST=12 BUSY=13</text>
+<text x="1475" y="535" font-size="18" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SPI.begin(9, 11, 10, 8)</text>
+<rect x="1460" y="640" width="310" height="110" rx="10" fill="#00838F" stroke="#B2EBF2" stroke-width="2" opacity="1"/>
+<text x="1615" y="672" font-size="20" font-weight="800" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Wi-Fi radio (onboard)</text>
+<text x="1615" y="705" font-size="18" font-weight="normal" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >only node with Wi-Fi/MQTT</text>
+<text x="1615" y="800" font-size="18" font-weight="700" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >USB-C: power + flash + serial</text>
+<text x="1615" y="830" font-size="17" font-weight="normal" fill="#BFD9FE" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >No external sensor GPIO driven</text>
+<path d="M 1545,330 L 1545,345" fill="none" stroke="#2E7D32" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="1365" y="910" width="440" height="190" rx="12" fill="white" stroke="#14406B" stroke-width="3" opacity="1"/>
+<text x="1585" y="945" font-size="22" font-weight="800" fill="#14406B" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Onboard engine (Markaz only)</text>
+<text x="1385" y="978" font-size="19" font-weight="600" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >depth_cm = datum_cm − distance_cm</text>
+<text x="1385" y="1007" font-size="19" font-weight="600" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >status: warning &lt; high &lt; urgent &lt; overflow</text>
+<text x="1385" y="1036" font-size="19" font-weight="600" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >ETA countdown from measured rise rate</text>
+<text x="1385" y="1065" font-size="19" font-weight="600" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >stale timeout 90 s • history 120 s</text>
+<text x="1567" y="1145" font-size="19" font-weight="800" fill="#14406B" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >PC only records/displays — brain is here</text>
+<rect x="1845" y="250" width="235" height="105" rx="12" fill="#E0F7FA" stroke="#00838F" stroke-width="3" opacity="1"/>
+<text x="1962" y="285" font-size="21" font-weight="800" fill="#00838F" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Wi-Fi router/AP</text>
+<text x="1962" y="315" font-size="18" font-weight="normal" fill="#00838F" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >home LAN</text>
+<path d="M 1951,240 A 11,11 0 0 1 1973,240" fill="none" stroke="#00838F" stroke-width="4" stroke-linecap="round" opacity="1.0"/>
+<path d="M 1940,240 A 22,22 0 0 1 1984,240" fill="none" stroke="#00838F" stroke-width="4" stroke-linecap="round" opacity="0.75"/>
+<path d="M 1795,520 L 1845,325" fill="none" stroke="#00838F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 6"/>
+<path d="M 1845,325 L 1849,342" stroke="#00838F" stroke-width="4" fill="none" stroke-linecap="round"/>
+<path d="M 1845,325 L 1833,338" stroke="#00838F" stroke-width="4" fill="none" stroke-linecap="round"/>
+<path d="M 2080,302 L 2115,302" fill="none" stroke="#00838F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="9 6"/>
+<path d="M 2115,302 L 2099,310" stroke="#00838F" stroke-width="4" fill="none" stroke-linecap="round"/>
+<path d="M 2115,302 L 2099,294" stroke="#00838F" stroke-width="4" fill="none" stroke-linecap="round"/>
+<text x="1870" y="405" font-size="18" font-weight="700" fill="#00838F" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >Wi-Fi → MQTT :1883</text>
+<path d="M 1805,745 L 2280,745" fill="none" stroke="#2E7D32" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 2280,745 L 2264,753" stroke="#2E7D32" stroke-width="5" fill="none" stroke-linecap="round"/>
+<path d="M 2280,745 L 2264,737" stroke="#2E7D32" stroke-width="5" fill="none" stroke-linecap="round"/>
+<path d="M 2280,805 L 1805,805" fill="none" stroke="#2E7D32" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 1805,805 L 1821,797" stroke="#2E7D32" stroke-width="5" fill="none" stroke-linecap="round"/>
+<path d="M 1805,805 L 1821,813" stroke="#2E7D32" stroke-width="5" fill="none" stroke-linecap="round"/>
+<text x="1960" y="728" font-size="20" font-weight="800" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >alert →</text>
+<text x="1960" y="828" font-size="20" font-weight="800" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >← ack / hello</text>
+<rect x="2130" y="185" width="420" height="320" rx="12" fill="white" stroke="#2E7D32" stroke-width="3" opacity="1"/>
+<text x="2340" y="222" font-size="24" font-weight="800" fill="#1B5E20" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >PC — DISPLAY ONLY</text>
+<text x="2340" y="250" font-size="18" font-weight="800" fill="#B71C1C" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >decision stays on MARKAZ</text>
+<text x="2150" y="288" font-size="20" font-weight="600" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >Mosquitto broker :1883</text>
+<text x="2150" y="316" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >topics: oued/v3/markaz/</text>
+<text x="2150" y="344" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >  request • state • presence</text>
+<text x="2150" y="372" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" ></text>
+<text x="2150" y="400" font-size="20" font-weight="600" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >markaz_server.py</text>
+<text x="2150" y="428" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >dashboard http://127.0.0.1:8765</text>
+<text x="2150" y="456" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >  /api/status   /api/history</text>
+<text x="2150" y="484" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SQLite: runs/markaz.sqlite</text>
+<path d="M 2380,655 L 2380,595" fill="none" stroke="#2E7D32" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2380" cy="655" r="7" fill="#2E7D32" stroke="white" stroke-width="2"/>
+<text x="2380" y="585" font-size="18" font-weight="700" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >antenna ⚠</text>
+<rect x="2280" y="655" width="200" height="210" rx="14" fill="#173A5E" stroke="#0B2440" stroke-width="3" opacity="1"/>
+<text x="2380" y="690" font-size="18" font-weight="800" fill="white" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >HARRIS Heltec V3</text>
+<text x="2294" y="720" font-size="16" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SX1262 onboard</text>
+<text x="2294" y="743" font-size="16" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >same pins as Markaz</text>
+<text x="2294" y="766" font-size="16" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >hello/alert/ack HMAC</text>
+<text x="2294" y="789" font-size="16" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >I2S out: GPIO 4/5/6</text>
+<text x="2294" y="812" font-size="16" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >amp SD enable: GPIO7</text>
+<text x="2294" y="835" font-size="16" font-weight="normal" fill="#D6E9FF" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >OLED: 17/18/21/36</text>
+<rect x="2125" y="915" width="215" height="165" rx="12" fill="#F3E8FF" stroke="#6A1B9A" stroke-width="3" opacity="1"/>
+<text x="2232" y="945" font-size="20" font-weight="800" fill="#4A148C" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >OLED SSD1306</text>
+<text x="2140" y="975" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SDA ● GPIO17</text>
+<text x="2140" y="999" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SCL ● GPIO18</text>
+<text x="2140" y="1023" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >RST ● GPIO21</text>
+<text x="2140" y="1047" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >PWR ● GPIO36 LOW=on</text>
+<text x="2140" y="1071" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VCC 3V3 • GND</text>
+<rect x="2350" y="915" width="205" height="180" rx="12" fill="#FFF3E0" stroke="#E65100" stroke-width="3" opacity="1"/>
+<text x="2452" y="945" font-size="19" font-weight="800" fill="#BF360C" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >MAX98357A amp ★</text>
+<text x="2362" y="973" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >BCLK ● ← GPIO4</text>
+<text x="2362" y="997" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >LRCLK ● ← GPIO5</text>
+<text x="2362" y="1021" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >DIN ● ← GPIO6</text>
+<text x="2362" y="1045" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >SD ● ← GPIO7 (HIGH=on)</text>
+<text x="2362" y="1069" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >GAIN ● NC / default</text>
+<text x="2362" y="1093" font-size="17" font-weight="600" fill="#37474F" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >VIN ● 5V • GND</text>
+<rect x="2350" y="1120" width="205" height="85" rx="12" fill="white" stroke="#263238" stroke-width="3" opacity="1"/>
+<text x="2452" y="1146" font-size="17" font-weight="800" fill="#263238" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SPEAKER</text>
+<circle cx="2452" cy="1178" r="19" fill="#ECEFF1" stroke="#263238" stroke-width="3"/><circle cx="2452" cy="1178" r="8" fill="#90A4AE" stroke="#263238" stroke-width="2"/>
+<path d="M 2400,1095 L 2425,1159" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 2505,1095 L 2479,1159" fill="none" stroke="#263238" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="2400" y="1112" font-size="16" font-weight="800" fill="#C62828" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SPK+</text>
+<text x="2512" y="1112" font-size="16" font-weight="800" fill="#263238" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >SPK−</text>
+<text x="2232" y="1105" font-size="16" font-weight="normal" fill="#6A1B9A" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >status / level / ETA</text>
+<text x="2232" y="1128" font-size="16" font-weight="normal" fill="#6A1B9A" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >shown locally</text>
+<path d="M 2300,865 L 2165,915" fill="none" stroke="#6A1B9A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2165" cy="915" r="7" fill="#6A1B9A" stroke="white" stroke-width="2"/>
+<path d="M 2325,865 L 2210,915" fill="none" stroke="#6A1B9A" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2210" cy="915" r="7" fill="#6A1B9A" stroke="white" stroke-width="2"/>
+<path d="M 2350,865 L 2255,915" fill="none" stroke="#78909C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2255" cy="915" r="7" fill="#78909C" stroke="white" stroke-width="2"/>
+<path d="M 2375,865 L 2300,915" fill="none" stroke="#C62828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2300" cy="915" r="7" fill="#C62828" stroke="white" stroke-width="2"/>
+<path d="M 2420,865 L 2385,915" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2385" cy="915" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<path d="M 2445,865 L 2430,915" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2430" cy="915" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<path d="M 2470,865 L 2475,915" fill="none" stroke="#1565C0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2475" cy="915" r="7" fill="#1565C0" stroke="white" stroke-width="2"/>
+<path d="M 2478,865 L 2548,865 L 2548,1000 L 2555,1000" fill="none" stroke="#E65100" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="2540" cy="1000" r="7" fill="#E65100" stroke="white" stroke-width="2"/>
+<text x="2500" y="905" font-size="16" font-weight="700" fill="#1565C0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >I2S ▶</text>
+<rect x="30" y="1250" width="810" height="460" rx="14" fill="#FFEBEE" stroke="#B71C1C" stroke-width="3" opacity="1"/>
+<text x="435.0" y="1292" font-size="24" font-weight="800" fill="#B71C1C" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >⚠ POWER &amp; SAFETY — READ BEFORE WIRING</text>
+<text x="54" y="1332" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• USB-C 5V powers each Heltec board; onboard regulator gives 3V3 rail.</text>
+<text x="54" y="1362" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Rain / soil / INMP441 / OLED: VCC = 3V3, GND = common GND.</text>
+<text x="54" y="1392" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• HC-SR04: VCC = 5V (USB rail) — NEVER 3V3 (unreliable) and NEVER</text>
+<text x="54" y="1422" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   its 5V ECHO straight into ESP GPIO5. Divider above is mandatory.</text>
+<text x="54" y="1452" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• All grounds must join: board + every sensor share one GND.</text>
+<text x="54" y="1482" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• ESP32-S3 GPIOs are 3V3-only. No 5V-tolerant pins. No pin sharing</text>
+<text x="54" y="1512" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   between Raqib sensors and the onboard SX1262 SPI bus (8–14).</text>
+<text x="54" y="1542" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Fit the correct-band LoRa antenna BEFORE first TX, every node.</text>
+<text x="54" y="1572" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• MAX98357A: VIN=5V, GND common. SPK+/SPK− are differential —</text>
+<text x="54" y="1602" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   NEVER ground either speaker wire. GAIN pin: leave NC/default.</text>
+<text x="54" y="1632" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Serial (all Heltec nodes): USB 115200 baud via PlatformIO monitor.</text>
+<rect x="880" y="1250" width="810" height="460" rx="14" fill="#E8F5E9" stroke="#2E7D32" stroke-width="3" opacity="1"/>
+<text x="1285.0" y="1292" font-size="24" font-weight="800" fill="#2E7D32" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >📡 LoRa RADIO — MUST MATCH ON ALL NODES</text>
+<text x="904" y="1332" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Check silkscreen first: low band 433–510 MHz OR high 863–928 MHz.</text>
+<text x="904" y="1362" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Then configure_link.py sets BOTH roles identically:</text>
+<text x="904" y="1392" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >    frequency = your exact channel (no default — you choose it)</text>
+<text x="904" y="1422" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >    SF6 • BW500 kHz • CR4/5 • sync 0x12 • preamble 8 • CRC ON</text>
+<text x="904" y="1452" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >    IQ invert OFF • explicit header • TX 5 dBm • airtime cap 1%</text>
+<text x="904" y="1482" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Harris (if used) shares the same radio + its own HMAC key</text>
+<text x="904" y="1512" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   generated in markaz/config/private.json (never commit it).</text>
+<text x="904" y="1542" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• One half-duplex channel shared by Raqib / Markaz / Harris.</text>
+<rect x="1730" y="1250" width="840" height="460" rx="14" fill="#EAF2FF" stroke="#14406B" stroke-width="3" opacity="1"/>
+<text x="2150.0" y="1292" font-size="24" font-weight="800" fill="#14406B" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" >📦 DATA FLOW &amp; PACKET CONTRACT</text>
+<text x="1754" y="1332" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Raqib TX every ~10–11 s (plaintext JSON ≤255B, unauthenticated):</text>
+<text x="1754" y="1362" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >    {&quot;humidity&quot;:1975,&quot;raindrop&quot;:789,&quot;water_level&quot;:67.5,</text>
+<text x="1754" y="1392" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >     &quot;rain_sound&quot;:-32.8,&quot;src&quot;:&quot;raqib&quot;,&quot;boot&quot;:&quot;…&quot;,&quot;seq&quot;:12,</text>
+<text x="1754" y="1422" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >     &quot;ms&quot;:120000,&quot;age_ms&quot;:4}</text>
+<text x="1754" y="1452" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   humidity=soil ADC 0–4095 • raindrop=rain ADC 0–4095</text>
+<text x="1754" y="1482" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   water_level=distance cm 2–400 or null • rain_sound=dBFS or null</text>
+<text x="1754" y="1512" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Markaz: depth = datum − distance (datum must be measured).</text>
+<text x="1754" y="1542" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Markaz→PC: MQTT state snapshot → dashboard + SQLite history.</text>
+<text x="1754" y="1572" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Markaz→Harris: signed alert (status/level/ETA/TTL/voice-id)</text>
+<text x="1754" y="1602" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   → Harris plays pre-recorded WAV per voice-id → I2S → MAX98357A</text>
+<text x="1754" y="1632" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   → speaker. (Amp plays files only — it does NOT do text-to-speech.)</text>
+<text x="1754" y="1662" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >• Barrier motor: NEXT STEP — need your driver model (DRV8833/L298N?)</text>
+<text x="1754" y="1692" font-size="20" font-weight="normal" fill="#263238" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >   + limit switches before any pins can be assigned safely.</text>
+<text x="30" y="1740" font-size="17" font-weight="normal" fill="#607D8B" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" >Original pins: raqib/config+main.cpp, markaz/main.cpp • v2 NEW Harris speaker: I2S GPIO4/5/6 + SD GPIO7 (proposed — same proven breakout pins Raqib uses) • ECHO divider values + barrier-motor driver NOT in repo.</text>
+</svg>

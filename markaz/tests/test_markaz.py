@@ -19,6 +19,7 @@ def test_firmware_snapshot_contract(packet,cfg):
     {'water_unit':'distance_cm','sensor_datum_cm':51},{'rain_sound_unit':'dbfs'},
     {'test_mode':True},{'expected_interval_seconds':60,'stale_seconds':90},
     {'test_mode':True,'haris_enabled':True,'topic_prefix':'oued/demo/markaz'},
+    {'mqtt_tls':True,'broker_port':1883},{'tamper_gpio':99},{'tamper_gpio':True},
 ])
 def test_invalid_configuration(cfg,patch):
     with pytest.raises(ValueError):validate({**cfg,**patch})
@@ -31,7 +32,7 @@ def test_radio_timing_budget(cfg):
     with pytest.raises(ValueError):validate({**c,'spreading_factor':12})
     validate({**c,'spreading_factor':12,'haris_enabled':False})
 def test_save_load_network_change(cfg,tmp_path):
-    p={'wifi_ssid':'lab $` network','wifi_password':'secret','mqtt_host':'192.0.2.1','mqtt_password':'secret','haris_key_hex':'12'*32}
+    p={'wifi_ssid':'lab $` network','wifi_password':'secret','mqtt_host':'192.0.2.1','mqtt_password':'secret','mqtt_password_ui':'ui-secret','link_key_hex':'34'*16,'haris_key_hex':'12'*16}
     save(tmp_path,cfg,p);c2,p2=load(tmp_path);assert p2==p
     c2['broker_host']='192.0.2.2';p2['mqtt_host']='192.0.2.2';save(tmp_path,c2,p2)
     assert config_id(c2)==config_id(cfg);assert '192.0.2.2' in (tmp_path/'firmware/include/local_config.h').read_text()

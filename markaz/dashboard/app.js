@@ -25,7 +25,7 @@
     $('alert-panel').className='alert-panel '+status.toLowerCase();text('alert-title',(a.held?'Held · ':'')+title[status]);text('alert-badge',status.replaceAll('_',' '));
     text('alert-detail',messages[a.reason]||(!p?'Start the gateway and connect Markaz to MQTT.':'Waiting for valid measurements.'));
     const w=live?p?.water:null,r=live?p?.rain:null;
-    text('level',number(w?.level_cm));text('level-note',valid(w?.freeboard_cm)?`${number(w.freeboard_cm)} cm below overflow`:messages[p?.water?.status]||'Waiting for a measurement');
+    text('level',number(w?.level_cm));text('level-note',valid(p?.raw?.water_level)?`Ultrasonic distance: ${number(p.raw.water_level)} cm${p.raw.water_level<=50?' — BARRIER DOWN':' — barrier up'}`:valid(w?.freeboard_cm)?`${number(w.freeboard_cm)} cm below overflow`:messages[p?.water?.status]||'Waiting for a measurement');
     $('level-meter').style.width=valid(w?.level_cm)&&valid(w?.overflow_cm)&&w.overflow_cm>0?`${Math.max(0,Math.min(100,w.level_cm/w.overflow_cm*100))}%`:'0%';
     text('eta',number(w?.eta_minutes));text('eta-note',messages[p?.water?.status]||'Needs a consistent water-level trend');
     text('trend-summary',valid(w?.rise_cm_per_min)?`${number(w.rise_cm_per_min,2)} cm/min · ${w.history_points} trend points`:'Only received measurements are recorded');

@@ -1,5 +1,8 @@
-// Adapted from the uploaded NodeB_Sender.ino for the Markaz v3 JSON contract.
+// Adapted from the uploaded NodeB_Sender.ino for the Markaz v3 contract.
 // Raqib reads sensors and transmits LoRa only. All MQTT work stays on Markaz.
+// Every radio frame is an AES-128-GCM sealed binary frame (secure_frame.h):
+// the boot epoch is bumped in flash on each reboot and the counter only
+// increases, so a (key, nonce) pair never repeats.
 #include <Arduino.h>
 #include <SPI.h>
 #include <Wire.h>
@@ -9,7 +12,9 @@
 #include <driver/i2s.h>
 #include <esp_timer.h>
 #include <esp_system.h>
+#include <Preferences.h>
 #include "telemetry.h"
+#include "secure_frame.h"
 #if __has_include("local_config.h")
 #include "local_config.h"
 #else
@@ -23,19 +28,37 @@ raqib::EchoFilter echoes;
 raqib::Reading latest;
 bool oledOk = false, radioOk = false, ultrasonicEnabled = cfg::ULTRASONIC_ENABLED;
 uint64_t nextRadioAttempt = 0, nextEcho = 0, nextTx = 0, nextScreen = 0;
-uint32_t sequence = 0, txOk = 0, txErrors = 0;
-char bootId[17] = {};
+uint32_t frameCounter = 0, txOk = 0, txErrors = 0, bootEpoch = 0;
 portMUX_TYPE micLock = portMUX_INITIALIZER_UNLOCKED;
 double micDbfs = NAN;
 uint64_t micEndMs = 0;
 
 uint64_t nowMs() { return uint64_t(esp_timer_get_time()) / 1000; }
 
-void newBootId() {
-  uint64_t randomValue;
-  esp_fill_random(&randomValue, sizeof(randomValue));
-  snprintf(bootId, sizeof(bootId), "%016llx", (unsigned long long)randomValue);
-  sequence = 0;
+// The epoch is persisted before the first frame is sent. If flash is
+// exhausted (epoch would wrap) transmission stays disabled: rotate the key
+// and reprovision instead of ever risking nonce reuse.
+uint32_t bumpBootEpoch() {
+  Preferences prefs;
+  if (!prefs.begin("oued_sec", false)) return 0;
+  uint32_t epoch = prefs.getULong("epoch", 0);
+  if (epoch == UINT32_MAX) { prefs.end(); return 0; }
+  ++epoch;
+  const bool saved = prefs.putULong("epoch", epoch) == sizeof(epoch);
+  prefs.end();
+  return saved ? epoch : 0;
+}
+
+bool keyProvisioned() {
+  uint8_t folded = 0;
+  for (size_t i = 0; i < sizeof(cfg::LINK_KEY); ++i) folded |= cfg::LINK_KEY[i];
+  return folded != 0;
+}
+
+// Enclosure tamper switch wired between TAMPER_GPIO and GND: pressed (lid
+// closed) reads LOW; an opened lid releases it HIGH through the pull-up.
+bool tamperAsserted() {
+  return cfg::TAMPER_GPIO >= 0 && digitalRead(cfg::TAMPER_GPIO) == HIGH;
 }
 
 bool initRadio() {
@@ -164,30 +187,58 @@ raqib::Reading readSensors() {
 
 void transmitLatest() {
   latest = readSensors();
-  if (sequence == UINT32_MAX) newBootId();
-  const uint32_t nextSequence = ++sequence;
-  char payload[256];
   const auto sentAt = nowMs();
-  const size_t length = raqib::encode(latest, bootId, nextSequence, sentAt,
-      cfg::INCLUDE_METADATA, payload, sizeof(payload));
-  if (!length) {
-    Serial.println("[TX] invalid/stale/oversized payload; skipped");
-    nextTx = nowMs() + cfg::SEND_INTERVAL_MS;
+  if (!bootEpoch || !keyProvisioned()) {
+    Serial.println("[SEC] transmission refused: no boot epoch or link key not provisioned");
+    nextTx = sentAt + cfg::SEND_INTERVAL_MS;
+    ++txErrors;
+    return;
+  }
+  const uint64_t ageMs = sentAt >= latest.sampleMs ? sentAt - latest.sampleMs : UINT64_MAX;
+  if (ageMs > 2000) {
+    Serial.println("[TX] stale sensor sample; skipped");
+    nextTx = sentAt + cfg::SEND_INTERVAL_MS;
+    ++txErrors;
+    return;
+  }
+  if (++frameCounter == 0) { // counter wrapped inside one epoch: bump epoch in flash
+    bootEpoch = bumpBootEpoch();
+    frameCounter = bootEpoch ? 1 : 0;
+    if (!bootEpoch) { nextTx = sentAt + cfg::SEND_INTERVAL_MS; ++txErrors; return; }
+  }
+  oued_sec::Telemetry telemetry;
+  telemetry.humidity = latest.humidity;
+  telemetry.raindrop = latest.raindrop;
+  telemetry.water = latest.waterLevel;
+  telemetry.sound = latest.rainSound;
+  telemetry.sampleMs = uint32_t(latest.sampleMs);
+  telemetry.ageMs = uint16_t(ageMs > 65535 ? 65535 : ageMs);
+  telemetry.flags = tamperAsserted() ? oued_sec::TELEMETRY_FLAG_TAMPER : 0;
+  uint8_t plain[oued_sec::TELEMETRY_PAYLOAD];
+  oued_sec::packTelemetry(telemetry, plain);
+  const oued_sec::Header header{cfg::NODE_ID, oued_sec::MSG_TELEMETRY, bootEpoch, frameCounter};
+  uint8_t frame[oued_sec::HEADER_SIZE + oued_sec::TELEMETRY_PAYLOAD + 16];
+  size_t length = 0;
+  if (!oued_sec::seal(cfg::LINK_KEY, header, plain, sizeof(plain), frame, sizeof(frame), length)) {
+    Serial.println("[TX] frame sealing failed; skipped");
+    nextTx = sentAt + cfg::SEND_INTERVAL_MS;
     ++txErrors;
     return;
   }
   const uint64_t airtimeUs = radio.getTimeOnAir(length);
   nextTx = sentAt + raqib::transmissionGapMs(airtimeUs, cfg::SEND_INTERVAL_MS,
       cfg::AIRTIME_PERCENT) + esp_random() % (cfg::JITTER_MS + 1);
-  Serial.printf("[TX JSON] %s\n", payload);
-  const int result = radio.transmit(reinterpret_cast<uint8_t*>(payload), length);
+  Serial.printf("[TX SECURE] epoch=%lu counter=%lu bytes=%u%s\n",
+      (unsigned long)bootEpoch, (unsigned long)frameCounter, unsigned(length),
+      telemetry.flags ? " TAMPER" : "");
+  const int result = radio.transmit(frame, length);
   if (result == RADIOLIB_ERR_NONE) {
     ++txOk;
-    Serial.printf("[TX OK] seq=%lu bytes=%u; receiver confirmation is on Markaz\n",
-        (unsigned long)nextSequence, unsigned(length));
+    Serial.printf("[TX OK] counter=%lu bytes=%u; receiver confirmation is on Markaz\n",
+        (unsigned long)frameCounter, unsigned(length));
   } else {
     ++txErrors;
-    Serial.printf("[TX ERROR] code=%d seq=%lu\n", result, (unsigned long)nextSequence);
+    Serial.printf("[TX ERROR] code=%d counter=%lu\n", result, (unsigned long)frameCounter);
     // Reinitialize on the next retry; never wait for the old ping/pong protocol.
     radioOk = false;
     nextRadioAttempt = nowMs() + 10000;
@@ -218,9 +269,13 @@ void drawScreen() {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  newBootId();
-  Serial.println("\nOUED SENTINEL 3.1 | RAQIB | sensors -> LoRa JSON -> Markaz");
+  bootEpoch = bumpBootEpoch();
+  Serial.println("\nOUED SENTINEL 3.2 | RAQIB | sensors -> LoRa AES-128-GCM -> Markaz");
   Serial.printf("[PROFILE] %s | soil=adc rain=adc water=distance_cm sound=dbfs\n", cfg::LINK_ID);
+  Serial.printf("[SEC] boot_epoch=%lu link_key=%s tamper_gpio=%d\n",
+      (unsigned long)bootEpoch, keyProvisioned() ? "provisioned" : "MISSING (all zero)",
+      cfg::TAMPER_GPIO);
+  if (cfg::TAMPER_GPIO >= 0) pinMode(cfg::TAMPER_GPIO, INPUT_PULLUP);
   Serial.println("[COMMANDS] u: toggle ultrasonic; s: print readings. Set water zero on Markaz.");
   analogReadResolution(12);
   if (cfg::RAIN_ENABLED) analogSetPinAttenuation(cfg::RAIN_PIN, ADC_11db);
@@ -257,9 +312,10 @@ void loop() {
       Serial.println("[US] automatic baseline removed: set sensor_datum_cm on Markaz");
     } else if (c == 's' || c == 'S') {
       auto r = readSensors();
-      char payload[256];
-      if (raqib::encode(r, bootId, sequence, nowMs(), false, payload, sizeof(payload)))
-        Serial.printf("[SENSORS] %s\n", payload);
+      Serial.printf("[SENSORS] humidity_adc=%s raindrop_adc=%s water_distance_cm=%s rain_sound_dbfs=%s tamper=%d\n",
+          valueText(r.humidity).c_str(), valueText(r.raindrop).c_str(),
+          valueText(r.waterLevel, 1).c_str(), valueText(r.rainSound, 1).c_str(),
+          tamperAsserted() ? 1 : 0);
     }
   }
   if (now >= nextEcho) {

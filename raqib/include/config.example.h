@@ -29,4 +29,10 @@ constexpr int ECHO_PIN = 5;
 constexpr int MIC_SCK = 6;
 constexpr int MIC_WS = 7;
 constexpr int MIC_SD = 41;
+// Cybersecurity: per-link AES-128 key shared only with Markaz. configure_link.py
+// generates a random nonzero key into local_config.h; the all-zero example key
+// refuses to transmit. TAMPER_GPIO=-1 disables the enclosure tamper input.
+constexpr uint16_t NODE_ID = 0x0001; // oued_sec::NODE_RAQIB
+constexpr int TAMPER_GPIO = -1;
+constexpr uint8_t LINK_KEY[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 }

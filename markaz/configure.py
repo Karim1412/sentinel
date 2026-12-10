@@ -24,8 +24,9 @@ DEFAULTS={
     'warning_cm':None,'high_warning_cm':None,'urgent_cm':None,'overflow_cm':None,
     'hysteresis_cm':2,'recovery_seconds':60,'history_seconds':120,
     'eta_warning_minutes':10,'eta_high_minutes':5,'eta_urgent_minutes':2,
-    'haris_enabled':False,'haris_heartbeat_seconds':60,
-    'broker_host':'127.0.0.1','broker_port':1883,'mqtt_username':'oued_lab',
+    'haris_enabled':False,'haris_heartbeat_seconds':60,'tamper_gpio':-1,
+    'broker_host':'127.0.0.1','broker_port':1883,'mqtt_username':'oued_markaz','mqtt_username_ui':'oued_ui',
+    'mqtt_tls':False,'mqtt_ca_file':'',
     'topic_prefix':'oued/v3/markaz','http_port':8765,
 }
 UNITS={'humidity_unit':('unknown','adc','percent'),'raindrop_unit':('unknown','adc','percent'),
@@ -39,10 +40,18 @@ def airtime_seconds(c,length=255):
     symbols=c['preamble_symbols']+8+(6.25 if sf in (5,6) else 4.25)+math.ceil(bits/divisor)*c['coding_rate']
     return symbol*symbols
 def validate(c):
+    # Backfill settings added after this config file was written (TLS, tamper,
+    # UI account). Explicit values in the file always win.
+    for k,v in DEFAULTS.items():c.setdefault(k,v)
     if set(DEFAULTS)-set(c):raise ValueError('Configuration is incomplete; run configure_markaz.bat.')
     if c['board']!=DEFAULTS['board'] or c['version']!=3:raise ValueError('This firmware targets Heltec WiFi LoRa32 V3.')
-    for k in ('test_mode','radio_confirmed','crc','invert_iq','allow_legacy_json','haris_enabled'):
+    for k in ('test_mode','radio_confirmed','crc','invert_iq','allow_legacy_json','haris_enabled','mqtt_tls'):
         if type(c[k]) is not bool:raise ValueError('Expected true/false: '+k)
+    if type(c['tamper_gpio']) is not int or not -1<=c['tamper_gpio']<=48:raise ValueError('Invalid tamper_gpio (-1 disables it).')
+    if c['mqtt_tls'] and c['broker_port']==1883:raise ValueError('MQTT over TLS must not use the plaintext 1883 port; use the broker TLS port (8883).')
+    for k in ('mqtt_ca_file','mqtt_username_ui'):
+        if not isinstance(c[k],str) or any(ch in c[k] for ch in '\r\n\0'):raise ValueError('Invalid '+k)
+    if c['mqtt_tls'] and not c['mqtt_username_ui'].strip():raise ValueError('Dashboard MQTT username is required.')
     for k,allowed in UNITS.items():
         if c[k] not in allowed:raise ValueError('Invalid '+k)
     if c['frequency_mhz'] is not None and not (finite(c['frequency_mhz']) and
@@ -91,18 +100,44 @@ def validate(c):
 
 def config_id(c):
     # Network-only edits preserve the data identity; measurement/policy edits separate history.
-    ignore={'config_id','broker_host','broker_port','mqtt_username','http_port'}
+    ignore={'config_id','broker_host','broker_port','mqtt_username','mqtt_username_ui','mqtt_tls','mqtt_ca_file','http_port'}
     return hashlib.sha256(json.dumps({k:v for k,v in c.items() if k not in ignore},sort_keys=True).encode()).hexdigest()[:16]
 
+def _link_key(p,name):
+    value=p.get(name)
+    if not isinstance(value,str):raise ValueError('Missing private '+name+'; run configure_link.py to generate the AES-128 link keys.')
+    try:key=bytes.fromhex(value)
+    except ValueError:raise ValueError(name+' must be 32 hexadecimal characters (AES-128).')
+    if len(key)!=16 or not any(key):raise ValueError(name+' must be 16 nonzero bytes (AES-128). Regenerate with configure_link.py.')
+    return key
+
 def validate_private(p):
-    for k in ('wifi_ssid','wifi_password','mqtt_host','mqtt_password','haris_key_hex'):
-        if not isinstance(p.get(k),str) or any(ch in p[k] for ch in '\r\n\0'):raise ValueError('Missing/invalid private '+k)
-    if not p['wifi_ssid'] or not p['mqtt_host'] or not p['mqtt_password']:raise ValueError('Wi-Fi SSID, computer LAN address and MQTT password are required.')
+    for k in ('wifi_ssid','wifi_password','mqtt_host','mqtt_password','mqtt_password_ui'):
+        if not isinstance(p.get(k),str) or any(ch in p[k] for ch in '\r\n\0'):raise ValueError('Missing/invalid private '+k+'; run configure_link.py.')
+    if not p['wifi_ssid'] or not p['mqtt_host'] or not p['mqtt_password'] or not p['mqtt_password_ui']:raise ValueError('Wi-Fi SSID, computer LAN address, device MQTT password and dashboard MQTT password are required.')
     if p['mqtt_host'].lower() in ('localhost','127.0.0.1','0.0.0.0','::1'):raise ValueError('Markaz needs the computer LAN IP, not localhost.')
-    try:key=bytes.fromhex(p['haris_key_hex'])
-    except ValueError:raise ValueError('Haris key must be 64 hexadecimal characters.')
-    if len(key)!=32 or not any(key):raise ValueError('Haris key must be 32 nonzero bytes.')
+    _link_key(p,'link_key_hex')   # Raqib <-> Markaz AES-128 key
+    _link_key(p,'haris_key_hex')  # Markaz <-> Harris AES-128 key
     return p
+
+def ensure_link_keys(p,rotate=False):
+    """Generate missing (or, with rotate=True, fresh) pairwise AES-128 keys."""
+    p=dict(p)
+    for name in ('link_key_hex','haris_key_hex'):
+        try:_link_key(p,name);valid=True
+        except ValueError:valid=False
+        if rotate or not valid:p[name]=secrets.token_hex(16)
+    return p
+
+def ca_pem(c):
+    """Broker CA PEM text for the ESP32 TLS client ('' when TLS is off)."""
+    if not c.get('mqtt_tls'):return ''
+    rel=c.get('mqtt_ca_file','')
+    if not rel:raise ValueError('MQTT TLS is on but no CA file is configured (mqtt_ca_file). Run broker_setup.py, then configure.')
+    path=Path(rel)
+    if not path.is_absolute():path=ROOT/path
+    if not path.is_file():raise ValueError(f'Broker CA file not found: {path}. Run broker_setup.py first.')
+    return path.read_text(encoding='utf-8').strip()
 
 def render(c,p):
     validate(c);validate_private(p)
@@ -118,7 +153,9 @@ def render(c,p):
     lines += [f's.{f}={round(c[k]*1000)}u;' for f,k in {'staleMs':'stale_seconds','recoveryMs':'recovery_seconds','historyMs':'history_seconds'}.items()]
     lines+=['return s; }']
     for f,v in {'RADIO_ENABLED':c['radio_confirmed'] and not c['test_mode'],'TEST_MODE':c['test_mode'],'HARIS_ENABLED':c['haris_enabled'],
-                'CRC':c['crc'],'INVERT_IQ':c['invert_iq'],'ALLOW_LEGACY':c['allow_legacy_json']}.items():lines.append(f'constexpr bool {f}={str(v).lower()};')
+                'CRC':c['crc'],'INVERT_IQ':c['invert_iq'],'ALLOW_SERIAL_TEST_JSON':c['test_mode'],'MQTT_TLS':c['mqtt_tls']}.items():lines.append(f'constexpr bool {f}={str(v).lower()};')
+    lines.append(f"constexpr int TAMPER_GPIO={c['tamper_gpio']};")
+    lines.append('constexpr uint16_t NODE_ID=0x0002; // oued_sec::NODE_MARKAZ')
     for f,v in {'FREQUENCY':c['frequency_mhz'] or 868,'BANDWIDTH':c['bandwidth_khz'],'AIRTIME_PERCENT':c['tx_airtime_percent']}.items():lines.append(f'constexpr float {f}={v};')
     for f,v in {'SF':c['spreading_factor'],'CR':c['coding_rate'],'SYNC':c['sync_word'],'PREAMBLE':c['preamble_symbols'],
                 'TX_DBM':c['tx_dbm'],'MQTT_PORT':c['broker_port'],'HARIS_HEARTBEAT_MS':round(c['haris_heartbeat_seconds']*1000)}.items():lines.append(f'constexpr int {f}={v};')
@@ -126,15 +163,33 @@ def render(c,p):
                 'MQTT_HOST':p['mqtt_host'],'MQTT_USER':c['mqtt_username'],'MQTT_PASSWORD':p['mqtt_password'],
                 'TOPIC_PREFIX':c['topic_prefix'],'HUMIDITY_UNIT':c['humidity_unit'],'RAIN_UNIT':c['raindrop_unit'],
                 'WATER_UNIT':c['water_unit'],'SOUND_UNIT':c['rain_sound_unit']}.items():lines.append(f'constexpr char {f}[]={json.dumps(v,ensure_ascii=True)};')
-    lines.append('constexpr uint8_t HARIS_KEY[32]={'+','.join(str(v) for v in bytes.fromhex(p['haris_key_hex']))+'};')
+    lines.append(f'constexpr char MQTT_CA_PEM[]={json.dumps(ca_pem(c),ensure_ascii=True)};')
+    lines.append('constexpr uint8_t LINK_KEY_WITH_RAQIB[16]={'+','.join(str(v) for v in _link_key(p,'link_key_hex'))+'};')
+    lines.append('constexpr uint8_t LINK_KEY_WITH_HARRIS[16]={'+','.join(str(v) for v in _link_key(p,'haris_key_hex'))+'};')
+    lines.append('}')
+    return '\n'.join(lines)+'\n'
+
+def render_haris(c,p):
+    """Harris-role header: radio profile + its pairwise key only. No Wi-Fi/MQTT secrets."""
+    validate(c);validate_private(p)
+    lines=['#pragma once','#include <stdint.h>','// Generated by configure.py for ROLE_HARIS builds. No network credentials.','namespace config {']
+    for f,v in {'RADIO_ENABLED':c['radio_confirmed'] and not c['test_mode'],'TEST_MODE':False,'HARIS_ENABLED':True,
+                'CRC':c['crc'],'INVERT_IQ':c['invert_iq']}.items():lines.append(f'constexpr bool {f}={str(v).lower()};')
+    for f,v in {'FREQUENCY':c['frequency_mhz'] or 868,'BANDWIDTH':c['bandwidth_khz'],'AIRTIME_PERCENT':c['tx_airtime_percent']}.items():lines.append(f'constexpr float {f}={v};')
+    for f,v in {'SF':c['spreading_factor'],'CR':c['coding_rate'],'SYNC':c['sync_word'],'PREAMBLE':c['preamble_symbols'],
+                'TX_DBM':c['tx_dbm'],'HARIS_HEARTBEAT_MS':round(c['haris_heartbeat_seconds']*1000)}.items():lines.append(f'constexpr int {f}={v};')
+    lines.append(f"constexpr int TAMPER_GPIO={c['tamper_gpio']};")
+    lines.append(f'constexpr char CONFIG_ID[]={json.dumps(config_id(c))};')
+    lines.append('constexpr uint16_t NODE_ID=0x0003; // oued_sec::NODE_HARRIS')
+    lines.append('constexpr uint8_t LINK_KEY_WITH_HARRIS[16]={'+','.join(str(v) for v in _link_key(p,'haris_key_hex'))+'};')
     lines.append('}')
     return '\n'.join(lines)+'\n'
 
 def save(root,c,p):
-    header=render(c,p); c={**c,'config_id':config_id(c)}
+    header=render(c,p);haris_header=render_haris(c,p); c={**c,'config_id':config_id(c)}
     stamp=datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
     files={root/'config/local.json':json.dumps(c,indent=2)+'\n',root/'config/private.json':json.dumps(p,indent=2)+'\n',
-           root/'firmware/include/local_config.h':header}
+           root/'firmware/include/local_config.h':header,root/'firmware/include/haris_local_config.h':haris_header}
     for path,text in files.items():
         path.parent.mkdir(parents=True,exist_ok=True)
         if path.exists():path.with_name(path.name+'.'+stamp+'.bak').write_bytes(path.read_bytes())
@@ -142,7 +197,8 @@ def save(root,c,p):
     return c
 
 def load(root=ROOT):
-    c=json.loads((root/'config/local.json').read_text());p=json.loads((root/'config/private.json').read_text())
+    c={**DEFAULTS,**json.loads((root/'config/local.json').read_text())}
+    p={'mqtt_password_ui':'',**json.loads((root/'config/private.json').read_text())}
     validate(c);validate_private(p)
     if c.get('config_id')!=config_id(c):raise ValueError('Configuration edited: run configure.py --regenerate before flashing.')
     return c,p
@@ -152,18 +208,20 @@ def main():
     a.add_argument('--root',type=Path,default=ROOT);a.add_argument('--network-only',action='store_true')
     a.add_argument('--regenerate',action='store_true');a.add_argument('--demo',action='store_true');a.add_argument('--live',action='store_true')
     args=a.parse_args();root=args.root.resolve()
-    c={**DEFAULTS};p={'wifi_ssid':'','wifi_password':'','mqtt_host':'','mqtt_password':'','haris_key_hex':secrets.token_hex(32)}
+    c={**DEFAULTS};p={'wifi_ssid':'','wifi_password':'','mqtt_host':'','mqtt_password':'','mqtt_password_ui':''}
     if (root/'config/local.json').exists():c.update(json.loads((root/'config/local.json').read_text()))
     if (root/'config/private.json').exists():p.update(json.loads((root/'config/private.json').read_text()))
+    validate(c)  # backfills post-v3 settings before any prompt defaults are read
+    p=ensure_link_keys(p)
     if args.regenerate:
-        save(root,c,p);print('Header regenerated. Flash Markaz and restart the server.');return
+        save(root,c,p);print('Header regenerated. Flash Markaz/Harris and restart the server.');return
     def ask(label,default=''):
         answer=input(f'{label} [{"" if default is None else default}]: ').strip()
         return str(default) if not answer and default is not None else answer
     def num(label,key,integer=False):
         text=ask(label,c[key]);c[key]=(int(text,0) if integer else float(text)) if text else None
     def yes(label,old):return ask(label+' (yes/no)','yes' if old else 'no').lower()=='yes'
-    print('MARKAZ | Heltec WiFi LoRa32 V3 | Raqib is a separate JSON transmitter')
+    print('MARKAZ | Heltec WiFi LoRa32 V3 | Raqib is a separate AES-GCM transmitter')
     if args.demo:
         c.update(test_mode=True,radio_confirmed=False,haris_enabled=False,topic_prefix='oued/demo/markaz',
                  humidity_unit='percent',raindrop_unit='percent',water_unit='depth_cm',rain_sound_unit='index',
@@ -191,14 +249,24 @@ def main():
             for key in ('warning_cm','high_warning_cm','urgent_cm','overflow_cm'):num(key+' (all four required; blank disables alerts)',key)
         num('Raqib stale timeout seconds (at least 3 packet intervals)','stale_seconds')
         c['haris_enabled']=c['radio_confirmed'] and yes('Enable Markaz status transmission to Haris',c['haris_enabled'])
+    num('Enclosure tamper-switch GPIO on Markaz (-1 = none wired)','tamper_gpio',True)
+    if c['tamper_gpio'] is None:c['tamper_gpio']=-1
     p['wifi_ssid']=ask('Wi-Fi name (SSID)',p['wifi_ssid'])
     value=getpass.getpass('Wi-Fi password (Enter keeps saved password): ')
     if value:p['wifi_password']=value
     p['mqtt_host']=ask('Computer IPv4 on the same LAN (for Markaz)',p['mqtt_host'])
     c['broker_host']=ask('Broker host for the dashboard on this PC',c['broker_host'])
-    c['mqtt_username']=ask('Existing MQTT username',c['mqtt_username']);num('MQTT port','broker_port',True)
-    value=getpass.getpass('MQTT password (Enter keeps saved password): ')
+    c['mqtt_username']=ask('Markaz device MQTT username',c['mqtt_username'])
+    c['mqtt_username_ui']=ask('Dashboard MQTT username',c['mqtt_username_ui'])
+    c['mqtt_tls']=yes('Use MQTT over TLS (broker_setup.py must have generated certificates)',c['mqtt_tls'])
+    if c['mqtt_tls']:
+        c['mqtt_ca_file']=ask('Broker CA file (relative to the markaz folder)',c['mqtt_ca_file'] or 'broker/certs/ca.crt')
+        if c['broker_port']==1883:c['broker_port']=8883
+    num('MQTT port','broker_port',True)
+    value=getpass.getpass('Markaz device MQTT password (Enter keeps saved password): ')
     if value:p['mqtt_password']=value
+    value=getpass.getpass('Dashboard MQTT password (Enter keeps saved password): ')
+    if value:p['mqtt_password_ui']=value
     save(root,c,p)
     print('Saved. Flash ONLY Markaz, then run start_markaz.bat. Raqib firmware is not changed.')
     if not c['radio_confirmed'] and not c['test_mode']:print('Radio disabled pending teammate settings. Raw units are intentionally unconfirmed.')

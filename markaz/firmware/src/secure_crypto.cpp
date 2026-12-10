@@ -4,6 +4,7 @@
 // implementation in tests/secure_crypto_host.cpp instead.
 #include "secure_frame.h"
 #include <mbedtls/gcm.h>
+#include <mbedtls/md.h>
 
 namespace oued_sec {
 
@@ -35,6 +36,10 @@ bool gcmDecrypt(const uint8_t key[KEY_SIZE], const uint8_t nonce[NONCE_SIZE],
                                        aad, aadLen, tag, tagLen, cipher, plain);
   mbedtls_gcm_free(&ctx);
   return result == 0;
+}
+
+void sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
+  mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), data, len, out);
 }
 
 } // namespace oued_sec

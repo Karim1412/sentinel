@@ -72,11 +72,11 @@ void test_haris(){
  // AES-128-GCM Harris protocol: roundtrip, replay, tamper and wrong-key rejection.
  uint8_t key[16];memset(key,0x12,16);uint8_t wrong[16]={0};uint8_t frame[64];
  haris::Message a;a.epoch=UINT32_MAX;a.counter=UINT32_MAX;a.status=OVERFLOW;a.fresh=true;a.held=true;
- a.levelMm=4000;a.etaSec=0;a.ttlMs=180000;a.challenge=0x1234abcd;
- auto n=haris::encodeAlert(a,key,frame,sizeof(frame));assert(n==39);
+ a.levelMm=4000;a.etaSec=0;a.ttlMs=180000;a.challenge=0x1234abcd;a.evidenceEpoch=9;a.evidenceCounter=123;
+ auto n=haris::encodeAlert(a,key,frame,sizeof(frame));assert(n==47);
  oued_sec::ReplayGuard guard;haris::Message b;
  assert(haris::decodeAlert(frame,n,key,guard,b)==oued_sec::Reject::None);
- assert(b.status==OVERFLOW&&b.counter==UINT32_MAX&&b.levelMm==4000&&b.challenge==0x1234abcd);
+ assert(b.status==OVERFLOW&&b.counter==UINT32_MAX&&b.levelMm==4000&&b.challenge==0x1234abcd&&b.evidenceEpoch==9&&b.evidenceCounter==123);
  // Same sealed frame again is a replay, even though the tag is valid.
  assert(haris::decodeAlert(frame,n,key,guard,b)==oued_sec::Reject::Replay);
  auto saved=frame[n-5];frame[n-5]^=1;
@@ -88,10 +88,12 @@ void test_haris(){
  assert(an==39&&haris::decodeAck(frame,an,key,harrisGuard,decoded)==oued_sec::Reject::None);
  assert(!decoded.played&&!decoded.displayed&&decoded.ackedCounter==UINT32_MAX);
  oued_sec::ReplayGuard harrisGuard2;assert(haris::decodeAck(frame,an,wrong,harrisGuard2,decoded)==oued_sec::Reject::BadTag);
- auto hn=haris::encodeHello(a.challenge,key,7,2,frame,sizeof(frame));uint32_t challenge=0;
- assert(hn==27&&haris::decodeHello(frame,hn,key,harrisGuard,challenge)==oued_sec::Reject::None);
+ const uint32_t fp=oued_sec::helloFingerprint(key,"fixture-config");
+ auto hn=haris::encodeHello(a.challenge,key,7,2,fp,frame,sizeof(frame));uint32_t challenge=0;
+ assert(hn==27&&haris::decodeHello(frame,hn,key,harrisGuard,challenge,nullptr,nullptr,fp)==oued_sec::Reject::None);
  assert(challenge==a.challenge);
  oued_sec::ReplayGuard harrisGuard3;assert(haris::decodeHello(frame,hn,wrong,harrisGuard3,challenge)==oued_sec::Reject::BadTag);
+ oued_sec::ReplayGuard harrisGuard4;assert(haris::decodeHello(frame,hn,key,harrisGuard4,challenge,nullptr,nullptr,fp^1u)==oued_sec::Reject::Implausible);
  // JSON-era frames are no longer a Harris frame type.
  const char *legacy="{\"v\":3,\"t\":\"alert\"}";
  oued_sec::ReplayGuard guard4;

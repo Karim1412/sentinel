@@ -82,6 +82,38 @@ def test_audit_log_records_rejections_without_secrets(tmp_path):
     record = json.loads(lines[-1])
     assert record["event"] == "mqtt_packet_rejected"
     assert "password" not in audit_path.read_text().lower()
+    # Hash chain: valid as written, invalid after a one-field edit.
+    from markaz_server import verify_audit_chain
+    chain = verify_audit_chain(audit_path)
+    assert chain["valid"] and chain["count"] == 1 and not chain["signed"]
+    tampered = json.loads(audit_path.read_text().strip())
+    tampered["reason"] = "rewritten_after_the_fact"
+    audit_path.write_text(json.dumps(tampered) + "\n")
+    assert verify_audit_chain(audit_path)["valid"] is False
+
+
+def test_cyber_range_scenarios_cover_channels():
+    spec = importlib.util.spec_from_file_location(
+        "run_cyber_range_under_test", ROOT / "security/run_cyber_range.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    labels = " ".join(label for label, _ in module.SCENARIOS).lower()
+    assert len(module.SCENARIOS) >= 8
+    for needle in ("aes-gcm", "replay", "mqtt", "acl", "trust receipt", "signing"):
+        assert needle in labels
+
+
+def test_flash_scripts_offer_signed_mode():
+    for script, cwd in ((ROOT / "flash_node.py", ROOT), (ROOT / "markaz/flash.py", ROOT / "markaz")):
+        result = subprocess.run([sys.executable, str(script), "--help"],
+                                capture_output=True, text=True, cwd=str(cwd))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "--signed" in result.stdout
+    helper = ROOT / "security/flash_signed.py"
+    assert helper.is_file()
+    direct = subprocess.run([sys.executable, str(helper), "--help"],
+                            capture_output=True, text=True, cwd=str(ROOT))
+    assert direct.returncode == 0 and "--dry-run" in direct.stdout
 
 
 def digests_match(*paths):

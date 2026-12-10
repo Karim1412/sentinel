@@ -32,13 +32,13 @@ is byte-identical in both projects and enforced by test).
 | Message type | 1 | Cleartext, authenticated (AAD) |
 | Boot epoch | 4 | Cleartext, authenticated (AAD) |
 | Counter | 4 | Cleartext, authenticated (AAD) |
-| Payload | 8–16 | **Encrypted** |
+| Payload | 8–20 | **Encrypted** |
 | GCM tag | 8 or 16 | Covers header + payload |
 
 | Message | Direction | Payload | Tag | Total |
 |---|---|---|---|---|
 | `MSG_TELEMETRY` (0x01) | Raqib → Markaz | 16 B | 8 B | **35 B** |
-| `MSG_ALERT` (0x02) | Markaz → Harris | 12 B | 16 B | **39 B** |
+| `MSG_ALERT` (0x02) | Markaz → Harris | 20 B | 16 B | **47 B** |
 | `MSG_HELLO` (0x03) | Harris → Markaz | 8 B | 8 B | 27 B |
 | `MSG_ACK` (0x04) | Harris → Markaz | 12 B | 16 B | 39 B |
 
@@ -59,17 +59,21 @@ instead of risking reuse.
   `0xFFFF` invalid) · sound i16 (0.1 dBFS, `INT16_MIN` invalid) ·
   sample_ms u32 · age_ms u16 · flags u8 (bit 0 = tamper) · reserved u8.
 - *Alert:* status u8 · flags (fresh/held/tamper/demo) · level i16 (0.1 cm) ·
-  eta_s i16 · ttl_s u16 · Harris hello-challenge echo u32.
-- *Hello:* random challenge u32 (+ reserved). *Ack:* acked counter+epoch,
-  displayed/played flags.
+  eta_s i16 · ttl_s u16 · Harris hello-challenge echo u32 · evidence telemetry
+  epoch u32 + counter u32 (0/0 = no telemetry yet) — the alert carries the
+  authenticated sample that caused the decision.
+- *Hello:* random challenge u32 · provisioning fingerprint u32 =
+  SHA-256(link key ‖ config ID)[:4], verified by Markaz against its own
+  computed value. *Ack:* acked counter+epoch, displayed/played flags.
 
 ### Verify, then parse (receiver pipeline)
 
 1. **Authentic:** GCM tag check (header as AAD). Failure → `[SEC] REJECT … reason=gcm_tag_failed`, nothing else happens.
 2. **Fresh / anti-replay:** per-peer `ReplayGuard`. A new epoch must exceed
    every epoch seen before — including across a receiver reboot, because
-   Markaz persists the highest epoch (and a counter checkpoint every 256
-   frames) in flash. Within an epoch the counter must strictly increase.
+   Markaz persists the highest epoch (and a counter checkpoint every 16
+   frames) in flash. Within an epoch the counter must strictly increase;
+   skipped counters are counted as missing packets.
    Replays and old epochs are rejected *after* consuming nothing.
 3. **Expiry:** telemetry `age_ms` beyond the stale window is dropped
    (`expired_sample`); alerts carry an explicit `ttl_s` (already shrunk by
@@ -82,6 +86,11 @@ instead of risking reuse.
 Only then does the sample reach the warning engine. Forged frames therefore
 cannot raise or clear a warning, and a replayed “all clear” cannot be
 replayed to hide a flood.
+
+**Provenance as data:** the Markaz snapshot published over MQTT now carries
+`last_epoch`, `last_counter`, `missing_packets` and non-secret SHA-256 key
+fingerprints for both links, so every downstream record can be tied to the
+exact authenticated frame and provisioning generation that produced it.
 
 ### Per-node (pairwise) keys
 
@@ -119,7 +128,9 @@ Key rotation (also the incident response for a suspected leak):
 | Separate accounts | Device user (`oued_markaz`, default) and dashboard user (`oued_ui`) have **different passwords** (`mqtt_password` vs `mqtt_password_ui` in private.json). |
 | Broker provisioning | `markaz/broker_setup.py` generates a local CA + broker certificate (SANs: localhost, 127.0.0.1, configured LAN addresses), the password file (`mosquitto_passwd`, native or Docker), and the ACL. |
 | Topic ACLs | `markaz/broker/acl.conf`: device may *publish* `…/state`, `…/presence` and *subscribe* `…/request` only; dashboard may *read* `…/state` and *publish* `…/request` only. Everything else is denied. Production Mosquitto config (`broker/mosquitto.conf`) is TLS-only on 8883 — there is no plaintext listener. |
-| Audit trail | Mosquitto logs connections/notices; the dashboard appends JSON-lines to `markaz/runs/security_audit.jsonl` for every rejected MQTT packet and failed connect (reasons only, never passwords); firmware logs every radio rejection as `[SEC] REJECT … reason=…` on serial. |
+| Broker limits | Production Mosquitto configs cap packet size (4096 B), queued messages (100) and inflight messages (20) per client. |
+| Audit trail | Mosquitto logs connections/notices; the gateway appends **hash-chained** JSON-lines to `markaz/runs/security_audit.jsonl` for every rejected MQTT packet and failed connect (reasons only, never passwords); firmware logs every radio rejection as `[SEC] REJECT … reason=…` on serial. Chain integrity is verifiable via `verify_audit_chain()`. |
+| Trust state + receipts | `/api/status` carries a derived trust state — `NORMAL` / `DEGRADED` / `UNTRUSTED` with reasons — and `/api/security` returns it with audit/receipt chain verification. Every alert-decision transition writes a hash-chained **Trust Receipt** (`runs/trust_receipts.jsonl`: source epoch/counter, verification verdicts, decision+reason, Harris delivery) anchored by an Ed25519-signed checkpoint (gateway-local key in `runs/`, public key pinned beside it). |
 | Dashboard exposure | The HTTP dashboard binds **127.0.0.1 only**, sends CSP/`nosniff`/`no-store` headers, rejects retained MQTT messages, and requires a fresh single-use request nonce for every snapshot (unchanged from v3). |
 
 Setup:
@@ -154,6 +165,18 @@ RSA-3072): generates the key once (refuses to overwrite), signs the image,
 verifies the signature block, and records SHA-256 sums. The key lives in the
 git-ignored `security/signing_key.pem` — **back it up offline twice before
 fielding**; losing it means no future signed update will be accepted.
+
+**Signed flashing:** the upload scripts can flash the signed image directly
+(build first, then):
+
+```powershell
+python flash_node.py --role raqib --port COM7 --signed
+python markaz\flash.py --role markaz --port COM5 --signed
+python security\flash_signed.py --role haris --port COM6 --dry-run   # sign+verify only
+```
+
+`security/flash_signed.py` signs, verifies, then writes the signed app
+image at the ESP32-S3 app offset (0x10000) with esptool.
 
 **Secure Boot V2 + flash encryption (operator ceremony, irreversible):**
 these burn eFuses and must be done deliberately on the bench, per board,
@@ -237,22 +260,8 @@ reportable** and keeps the sign safe without a link:
   secret hygiene, and a signing-key generate → sign → verify roundtrip.
 - All four firmware environments build (`raqib`, `markaz`, `haris`,
   `haris_link_test`); see `VALIDATION.md` for sizes and the exact run.
+- `python security/run_cyber_range.py` executes the channel attack scenarios
+  (GCM forgery, replay, wrong-key, hello fingerprint, MQTT/TLS, broker ACL,
+  receipt/audit chains, firmware signing) and writes the scoreboard to
+  `reports/cyber_range.md`.
 
-## Residual risks (honest limits)
-
-- Header metadata (node, type, epoch, counter, lengths) is cleartext:
-  traffic analysis is possible; payloads and decisions are not exposed.
-- LoRa jamming/DoS cannot be prevented at this layer; the fail-safe state
-  is “WARNING LINK LOST”, never a forged “safe”.
-- Cross-reboot replay is bounded by the persisted epoch plus counter
-  checkpoints (256-frame granularity): after a Markaz reboot at most the
-  frames since the last checkpoint of the *current* epoch could be
-  replayed once each. Rebooting the sender (new epoch) closes even that.
-- Sensor physics (a hand over the ultrasonic sensor, water poured on the
-  rain plate) is only mitigated by plausibility/trend checks, not solved.
-- MQTT TLS here is server-authenticated with password accounts (no client
-  certificates); protect `private.json`, `broker/certs/*.key`, and the
-  passwords file as secrets. The dashboard trusts the local PC account.
-- No wall-clock exists on the nodes: freshness uses authenticated
-  age/TTL fields plus monotonic receiver clocks, which is the correct
-  model here but is not a substitute for trusted time.

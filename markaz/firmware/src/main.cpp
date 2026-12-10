@@ -163,6 +163,8 @@ void acceptSecureTelemetry(const uint8_t *frame,size_t n){
     return;
   }
   persistPeerEpoch("rm_epoch","rm_ckpt",advanced,due,header.epoch,header.counter);
+  linkInfo.lastEpoch=header.epoch;linkInfo.lastCounter=header.counter;
+  linkInfo.missingPackets=telemetryRx.missingPackets();
   brain.ingest(s,nowMs(),reset);++linkInfo.accepted;linkInfo.error="none";
   auto w=brain.water(nowMs());auto a=brain.evaluate(nowMs());
   Serial.printf("RAQIB received #%lu | water=%s | status=%s%s\n",(unsigned long)linkInfo.accepted,w.status,oued::name(a.effective),s.tamper?" | TAMPER":"");
@@ -181,8 +183,9 @@ void handleRadio(const uint8_t *frame,size_t n){
     ++radioDiag.helloRx;
     uint32_t challenge=0;bool advanced=false,due=false;
     oued_sec::ReplayGuard &guard=harisRxGuard;
+    const uint32_t expectedFp=oued_sec::helloFingerprint(config::LINK_KEY_WITH_HARRIS,config::CONFIG_ID);
     auto reject=config::HARIS_ENABLED
-      ? haris::decodeHello(frame,n,config::LINK_KEY_WITH_HARRIS,guard,challenge,&advanced,&due)
+      ? haris::decodeHello(frame,n,config::LINK_KEY_WITH_HARRIS,guard,challenge,&advanced,&due,expectedFp)
       : oued_sec::Reject::Implausible;
     if(reject==oued_sec::Reject::None&&challenge){
       const uint16_t node=oued_sec::get16le(frame);
@@ -233,6 +236,14 @@ void sendHaris(){
   }
   haris::Message m;m.epoch=markazEpoch;m.counter=commandSequence;m.status=a.effective;
   m.fresh=a.fresh;m.held=a.held;m.tamper=tamper;m.challenge=harisChallenge;
+  { // Evidence echo: the authenticated telemetry frame behind this decision.
+    const auto &sample=brain.sample();
+    if(brain.received()&&sample.sequenced){
+      m.evidenceCounter=sample.seq;
+      if(!strncmp(sample.boot,"epoch-",6))m.evidenceEpoch=(uint32_t)strtoul(sample.boot+6,nullptr,10);
+      if(!m.evidenceEpoch||!m.evidenceCounter){m.evidenceEpoch=0;m.evidenceCounter=0;}
+    }
+  }
   m.levelMm=oued::finite(w.level)?lround(w.level*10):-1;m.etaSec=oued::finite(w.eta)?lround(w.eta*60):-1;
   // A remote fresh indication expires no later than the Raqib data itself.
   m.ttlMs=a.fresh?std::max(uint64_t(1),uint64_t(settings.staleMs)-brain.age(now)):settings.staleMs;
@@ -244,7 +255,7 @@ void sendHaris(){
   harisInfo.sentSeq=m.counter;sentAlertEpoch=m.epoch;harisInfo.sentAt=now;harisInfo.sentStatus=a.effective;
   harisInfo.acked=false;harisInfo.displayed=false;harisInfo.played=false;
   nextStatusTx=now+config::HARIS_HEARTBEAT_MS+(esp_random()%500);
-  Serial.printf("HARIS sent status=%s seq=%lu; receipt pending\n",oued::name(a.effective),(unsigned long)m.counter);
+  Serial.printf("HARIS sent status=%s seq=%lu evidence=%lu/%lu; receipt pending\n",oued::name(a.effective),(unsigned long)m.counter,(unsigned long)m.evidenceEpoch,(unsigned long)m.evidenceCounter);
 }
 void updateSnapshot(){
   auto now=nowMs();if(now-lastSnapshotAt<250)return;lastSnapshotAt=now;
@@ -252,7 +263,10 @@ void updateSnapshot(){
   if(!config::TEST_MODE && alert.effective!=savedStatus && alert.effective!=oued::UNKNOWN){
     savedStatus=alert.effective;preferences.putUChar("last_status",savedStatus);
   }
-  linkInfo.radioReady=radioReady;linkInfo.tamperMarkaz=markazTamper();harisInfo.nextTx=nextTx;harisInfo.peerReady=harisChallenge!=0&&now-harisHelloAt<=180000;
+  linkInfo.radioReady=radioReady;linkInfo.tamperMarkaz=markazTamper();
+  linkInfo.raqibKeyFp=oued_sec::keyFingerprint(config::LINK_KEY_WITH_RAQIB);
+  linkInfo.harisKeyFp=oued_sec::keyFingerprint(config::LINK_KEY_WITH_HARRIS);
+  harisInfo.nextTx=nextTx;harisInfo.peerReady=harisChallenge!=0&&now-harisHelloAt<=180000;
   oued::snapshot(reportDoc,brain,now,settings,linkInfo,harisInfo,config::CONFIG_ID,bootId,config::TEST_MODE,
     config::HUMIDITY_UNIT,config::RAIN_UNIT,config::WATER_UNIT,config::SOUND_UNIT);
   auto diag=reportDoc.createNestedObject("radio_diagnostics");diag["revision"]="3.2.0";
@@ -424,8 +438,8 @@ void handleRadio(const uint8_t *frame,size_t n){
   if(m.fresh&&m.levelMm>=0)Serial.printf("%.1f",m.levelMm/10.0);else Serial.print("unavailable");
   Serial.print(" | eta_minutes=");
   if(m.fresh&&m.etaSec>=0)Serial.printf("%.2f",m.etaSec/60.0);else Serial.print("unavailable");
-  Serial.printf(" | voice_id=%s | fresh=%d | held=%d | tamper=%d | ttl=%lu ms\n",
-    oued::voice(m.status,m.fresh),m.fresh,m.held,m.tamper,(unsigned long)m.ttlMs);
+  Serial.printf(" | voice_id=%s | fresh=%d | held=%d | tamper=%d | evidence=%lu/%lu | ttl=%lu ms\n",
+    oued::voice(m.status,m.fresh),m.fresh,m.held,m.tamper,(unsigned long)m.evidenceEpoch,(unsigned long)m.evidenceCounter,(unsigned long)m.ttlMs);
   waitingAck={m.epoch,m.counter,false,false};ackPending=true;
 #ifdef ROLE_HARIS
   waitingAck.displayed=drawHarrisScreen();
@@ -446,7 +460,8 @@ void harisTestLoop(){
   if(!ackPending&&now>=nextHello&&now>=nextTx&&!radioInterrupt){
     uint32_t challenge=0;while(!challenge)challenge=esp_random();
     uint8_t frame[oued_sec::frameSizeFor(oued_sec::MSG_HELLO)];
-    auto n=haris::encodeHello(challenge,config::LINK_KEY_WITH_HARRIS,harrisEpoch,nextHarisCounter(),frame,sizeof(frame));
+    const uint32_t fp=oued_sec::helloFingerprint(config::LINK_KEY_WITH_HARRIS,config::CONFIG_ID);
+    auto n=haris::encodeHello(challenge,config::LINK_KEY_WITH_HARRIS,harrisEpoch,nextHarisCounter(),fp,frame,sizeof(frame));
     if(n&&harrisEpoch&&sendRadio(frame,n)){
       currentChallenge=challenge;helloAt=now;nextHello=now+config::HARIS_HEARTBEAT_MS+(esp_random()%500);
       ++radioDiag.helloTx;

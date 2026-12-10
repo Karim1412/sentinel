@@ -19,6 +19,8 @@ struct Message {
   bool fresh = false, held = false, tamper = false, demo = false;
   int32_t levelMm = -1;              // level in 0.1 cm (legacy field name), -1 = unavailable
   int32_t etaSec = -1;
+  uint32_t evidenceEpoch = 0;        // telemetry frame that caused this decision (0/0 = none yet)
+  uint32_t evidenceCounter = 0;
 };
 struct Ack {
   uint32_t ackedEpoch = 0, ackedCounter = 0;
@@ -38,6 +40,8 @@ inline size_t encodeAlert(const Message &m, const uint8_t key[oued_sec::KEY_SIZE
   a.etaSec = (m.etaSec >= 0 && m.etaSec <= 1800) ? int16_t(m.etaSec) : int16_t(-1);
   a.ttlSec = uint16_t((m.ttlMs + 999) / 1000);
   a.challenge = m.challenge;
+  a.evidenceEpoch = m.evidenceEpoch;
+  a.evidenceCounter = m.evidenceCounter;
   uint8_t plain[oued_sec::ALERT_PAYLOAD];
   oued_sec::packAlert(a, plain);
   const oued_sec::Header header{oued_sec::NODE_MARKAZ, oued_sec::MSG_ALERT, m.epoch, m.counter};
@@ -74,15 +78,17 @@ inline oued_sec::Reject decodeAlert(const uint8_t *data, size_t n,
   m.etaSec = a.etaSec;
   m.ttlMs = uint32_t(a.ttlSec) * 1000;
   m.challenge = a.challenge;
+  m.evidenceEpoch = a.evidenceEpoch;
+  m.evidenceCounter = a.evidenceCounter;
   return oued_sec::Reject::None;
 }
 
 inline size_t encodeHello(uint32_t challenge, const uint8_t key[oued_sec::KEY_SIZE],
-                          uint32_t epoch, uint32_t counter,
+                          uint32_t epoch, uint32_t counter, uint32_t fingerprint,
                           uint8_t *out, size_t capacity) {
   if (!challenge) return 0;
   uint8_t plain[oued_sec::HELLO_PAYLOAD];
-  oued_sec::packHello(challenge, plain);
+  oued_sec::packHello(challenge, fingerprint, plain);
   const oued_sec::Header header{oued_sec::NODE_HARRIS, oued_sec::MSG_HELLO, epoch, counter};
   size_t outLen = 0;
   return oued_sec::seal(key, header, plain, sizeof(plain), out, capacity, outLen) ? outLen : 0;
@@ -91,7 +97,8 @@ inline size_t encodeHello(uint32_t challenge, const uint8_t key[oued_sec::KEY_SI
 inline oued_sec::Reject decodeHello(const uint8_t *data, size_t n,
                                     const uint8_t key[oued_sec::KEY_SIZE],
                                     oued_sec::ReplayGuard &guard, uint32_t &challenge,
-                                    bool *epochAdvanced = nullptr, bool *checkpointDue = nullptr) {
+                                    bool *epochAdvanced = nullptr, bool *checkpointDue = nullptr,
+                                    uint32_t expectedFingerprint = 0) {
   uint8_t plain[oued_sec::HELLO_PAYLOAD];
   size_t plainLen = 0;
   oued_sec::Header header;
@@ -105,7 +112,10 @@ inline oued_sec::Reject decodeHello(const uint8_t *data, size_t n,
   if (checkpointDue) *checkpointDue = checkpoint;
   if (reject != oued_sec::Reject::None) return reject;
   challenge = oued_sec::unpackHello(plain);
-  return challenge ? oued_sec::Reject::None : oued_sec::Reject::Implausible;
+  if (!challenge) return oued_sec::Reject::Implausible;
+  if (expectedFingerprint && oued_sec::unpackHelloFingerprint(plain) != expectedFingerprint)
+    return oued_sec::Reject::Implausible; // right key, wrong configuration generation
+  return oued_sec::Reject::None;
 }
 
 inline size_t encodeAck(const Ack &ack, const uint8_t key[oued_sec::KEY_SIZE],

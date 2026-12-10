@@ -72,6 +72,29 @@ def test_disconnect_holds_old_emergency(cfg,packet,tmp_path):
     status=s.status(at=11);assert status['data']['alert']['status']=='OVERFLOW';assert status['data']['alert']['held']
     assert not status['data']['alert']['fresh'];assert status['data']['water']['level_cm'] is None
     s.close()
+def test_trust_receipt_chain_and_audit_hashes(cfg,packet,tmp_path):
+    s=Store(cfg,tmp_path/'receipts.sqlite');s.mqtt_connected=True
+    assert ingest(s,packet)
+    sec=s.security(at=10.2)
+    assert sec['receipt_chain']['valid'] and sec['receipt_chain']['count']>=1
+    assert sec['receipts'] and sec['receipts'][-1]['decision']['status']==packet['alert']['status']
+    # Packet fixture carries no AES provenance fields -> integrity is not AES-GCM.
+    assert sec['trust']['state']=='UNTRUSTED'
+    count=sec['receipt_chain']['count']
+    # Same alert decision again: no new receipt.
+    p=deepcopy(packet);p['report_seq']=2;p['uptime_ms']+=1
+    assert ingest(s,p,11)
+    assert s.verify_receipt_chain()['count']==count
+    # A rejected packet extends the hash-chained audit log, which stays valid.
+    assert not s.ingest(json.dumps({'bogus':True}).encode(),at=12)
+    assert s.security(at=12.1)['audit_chain']['valid']
+    # Editing a stored receipt breaks the chain verification.
+    path=tmp_path/'trust_receipts.jsonl';records=[json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    records[0]['decision']['status']='MONITORING'
+    path.write_text(''.join(json.dumps(r)+'\n' for r in records))
+    assert s.verify_receipt_chain()['valid'] is False
+    s.close()
+
 def test_test_fixture_only_in_test_config(cfg,packet):
     cfg={**cfg,'test_mode':True,'topic_prefix':'oued/demo/markaz'}
     p=deepcopy(packet);p.update(test_fixture=True,config_id=config_id(cfg));p['link']['transport']='USB_TEST'

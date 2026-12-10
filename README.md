@@ -176,7 +176,7 @@ counter 4 B) ‖ encrypted payload ‖ GCM tag`. The 12-byte nonce
 (`node ‖ epoch ‖ counter ‖ 0x0000`) is rebuilt by the receiver and never
 sent; the epoch is bumped in flash on every reboot so no (key, nonce) pair
 repeats. Telemetry uses an 8-byte tag (35 B/frame, vs ≈90 B JSON); alerts
-and acknowledgements use the full 16-byte tag (39 B). Raqib↔Markaz and
+and acknowledgements use the full 16-byte tag (alert 47 B with telemetry evidence echo, ack 39 B). Raqib↔Markaz and
 Markaz↔Harris use **different** AES-128 keys — a stolen Harris cannot forge
 Raqib readings. Receivers verify the tag first, then epoch/counter replay
 state, then expiry, then plausibility; a forged, replayed, stale or

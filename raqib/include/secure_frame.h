@@ -39,7 +39,7 @@ constexpr size_t HEADER_SIZE = 11;
 constexpr size_t NONCE_SIZE = 12;
 constexpr size_t KEY_SIZE = 16;
 constexpr size_t TELEMETRY_PAYLOAD = 16;
-constexpr size_t ALERT_PAYLOAD = 12;
+constexpr size_t ALERT_PAYLOAD = 20;
 constexpr size_t HELLO_PAYLOAD = 8;
 constexpr size_t ACK_PAYLOAD = 12;
 
@@ -108,6 +108,11 @@ bool gcmDecrypt(const uint8_t key[KEY_SIZE], const uint8_t nonce[NONCE_SIZE],
                 const uint8_t *tag, size_t tagLen,
                 uint8_t *plain);
 
+// SHA-256 backend (same platform split as GCM above). Used only for
+// non-secret provisioning fingerprints, never for authentication decisions
+// on their own: the GCM tag remains the authentication check.
+void sha256(const uint8_t *data, size_t len, uint8_t out[32]);
+
 inline bool knownNode(uint16_t node) {
   return node == NODE_RAQIB || node == NODE_MARKAZ || node == NODE_HARRIS;
 }
@@ -141,6 +146,27 @@ inline void put32le(uint8_t *p, uint32_t v) {
 inline uint16_t get16le(const uint8_t *p) { return uint16_t(p[0] | (uint16_t(p[1]) << 8)); }
 inline uint32_t get32le(const uint8_t *p) {
   return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+// First 4 bytes (little-endian u32) of SHA-256(key), a non-secret
+// fingerprint identifying which provisioned key a board is running.
+inline uint32_t keyFingerprint(const uint8_t key[KEY_SIZE]) {
+  uint8_t digest[32];
+  sha256(key, KEY_SIZE, digest);
+  return get32le(digest);
+}
+// First 4 bytes of SHA-256(key || configId): binds a hello to the exact
+// provisioned configuration generation, not just the key.
+inline uint32_t helloFingerprint(const uint8_t key[KEY_SIZE], const char *configId) {
+  uint8_t buffer[16 + 64];
+  size_t len = KEY_SIZE;
+  memcpy(buffer, key, KEY_SIZE);
+  if (configId) {
+    for (const char *p = configId; *p && len < sizeof(buffer); ++p) buffer[len++] = uint8_t(*p);
+  }
+  uint8_t digest[32];
+  sha256(buffer, len, digest);
+  return get32le(digest);
 }
 
 inline void buildNonce(const Header &h, uint8_t nonce[NONCE_SIZE]) {
@@ -242,7 +268,7 @@ class ReplayGuard {
     lastCounter_ = h.counter;
     have_ = true;
     if (epochAdvanced) persistedEpoch_ = h.epoch;
-    checkpointDue = epochAdvanced || (h.counter % 256) == 0;
+    checkpointDue = epochAdvanced || (h.counter % 16) == 0;
     return Reject::None;
   }
   uint32_t epoch() const { return lastEpoch_; }
@@ -322,9 +348,10 @@ inline bool unpackTelemetry(const uint8_t in[TELEMETRY_PAYLOAD], Telemetry &t) {
   return true;
 }
 
-// ---------------- Alert payload (Markaz -> Harris, 12 B) ----------------
+// ---------------- Alert payload (Markaz -> Harris, 20 B) ----------------
 // status u8 | flags u8 | level i16 (0.1 cm, INT16_MIN invalid)
 // eta_s i16 (-1 invalid) | ttl_s u16 | hello challenge echo u32
+// evidence telemetry epoch u32 | evidence telemetry counter u32 (0/0 = none yet)
 struct AlertPayload {
   uint8_t status = STATUS_UNKNOWN;
   uint8_t flags = 0;
@@ -332,6 +359,8 @@ struct AlertPayload {
   int16_t etaSec = -1;
   uint16_t ttlSec = 0;
   uint32_t challenge = 0;
+  uint32_t evidenceEpoch = 0;
+  uint32_t evidenceCounter = 0;
 };
 
 inline void packAlert(const AlertPayload &a, uint8_t out[ALERT_PAYLOAD]) {
@@ -341,6 +370,8 @@ inline void packAlert(const AlertPayload &a, uint8_t out[ALERT_PAYLOAD]) {
   put16le(out + 4, uint16_t(a.etaSec));
   put16le(out + 6, a.ttlSec);
   put32le(out + 8, a.challenge);
+  put32le(out + 12, a.evidenceEpoch);
+  put32le(out + 16, a.evidenceCounter);
 }
 inline bool unpackAlert(const uint8_t in[ALERT_PAYLOAD], AlertPayload &a) {
   a.status = in[0];
@@ -349,19 +380,24 @@ inline bool unpackAlert(const uint8_t in[ALERT_PAYLOAD], AlertPayload &a) {
   a.etaSec = int16_t(get16le(in + 4));
   a.ttlSec = get16le(in + 6);
   a.challenge = get32le(in + 8);
+  a.evidenceEpoch = get32le(in + 12);
+  a.evidenceCounter = get32le(in + 16);
   if (a.status > STATUS_OVERFLOW) return false;
   if (a.levelX10 != -32768 && (a.levelX10 < 0 || a.levelX10 > 4000)) return false;
   if (a.etaSec != -1 && (a.etaSec < 0 || a.etaSec > 1800)) return false;
   if (a.ttlSec == 0 || a.ttlSec > 300) return false;
+  if ((a.evidenceEpoch == 0) != (a.evidenceCounter == 0)) return false;
   return true;
 }
 
 // ---------------- Hello payload (Harris -> Markaz, 8 B) ----------------
-inline void packHello(uint32_t challenge, uint8_t out[HELLO_PAYLOAD]) {
+// challenge u32 | provisioning fingerprint u32 (SHA-256(key||configId)[:4])
+inline void packHello(uint32_t challenge, uint32_t fingerprint, uint8_t out[HELLO_PAYLOAD]) {
   put32le(out, challenge);
-  put32le(out + 4, 0);
+  put32le(out + 4, fingerprint);
 }
 inline uint32_t unpackHello(const uint8_t in[HELLO_PAYLOAD]) { return get32le(in); }
+inline uint32_t unpackHelloFingerprint(const uint8_t in[HELLO_PAYLOAD]) { return get32le(in + 4); }
 
 // ---------------- Ack payload (Harris -> Markaz, 12 B) ----------------
 // acked_counter u32 | acked_epoch u32 | flags u8 | reserved 3 B

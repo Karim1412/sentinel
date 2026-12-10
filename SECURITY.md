@@ -265,21 +265,3 @@ reportable** and keeps the sign safe without a link:
   receipt/audit chains, firmware signing) and writes the scoreboard to
   `reports/cyber_range.md`.
 
-## Residual risks (honest limits)
-
-- Header metadata (node, type, epoch, counter, lengths) is cleartext:
-  traffic analysis is possible; payloads and decisions are not exposed.
-- LoRa jamming/DoS cannot be prevented at this layer; the fail-safe state
-  is “WARNING LINK LOST”, never a forged “safe”.
-- Cross-reboot replay is bounded by the persisted epoch plus counter
-  checkpoints (16-frame granularity): after a Markaz reboot at most the
-  frames since the last checkpoint of the *current* epoch could be
-  replayed once each. Rebooting the sender (new epoch) closes even that.
-- Sensor physics (a hand over the ultrasonic sensor, water poured on the
-  rain plate) is only mitigated by plausibility/trend checks, not solved.
-- MQTT TLS here is server-authenticated with password accounts (no client
-  certificates); protect `private.json`, `broker/certs/*.key`, and the
-  passwords file as secrets. The dashboard trusts the local PC account.
-- No wall-clock exists on the nodes: freshness uses authenticated
-  age/TTL fields plus monotonic receiver clocks, which is the correct
-  model here but is not a substitute for trusted time.

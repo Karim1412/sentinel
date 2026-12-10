@@ -88,6 +88,7 @@ class SourceGuard {
 class TelemetryReceiver {
   oued_sec::ReplayGuard guard;
   uint32_t lastRawMs=0; uint64_t lastUnwrappedMs=0; bool haveRaw=false;
+  uint32_t prevEpoch_=0, prevCounter_=0, missing_=0; bool havePrev_=false;
  public:
   void restore(uint32_t persistedEpoch,uint32_t checkpointCounter){guard.restore(persistedEpoch,checkpointCounter);}
   oued_sec::Reject accept(const uint8_t *frame,size_t length,const uint8_t key[oued_sec::KEY_SIZE],
@@ -101,6 +102,9 @@ class TelemetryReceiver {
       return oued_sec::Reject::BadTypeOrNode;
     reject=guard.check(header,epochAdvanced,checkpointDue);
     if(reject!=oued_sec::Reject::None) return reject;
+    if(havePrev_&&header.epoch==prevEpoch_&&header.counter>prevCounter_+1)
+      missing_+=header.counter-prevCounter_-1; // authenticated frames that never arrived
+    prevEpoch_=header.epoch; prevCounter_=header.counter; havePrev_=true;
     oued_sec::Telemetry t;
     if(!oued_sec::unpackTelemetry(plain,t)) return oued_sec::Reject::Implausible;
     if(t.ageMs>staleMs) return oued_sec::Reject::Expired;
@@ -122,5 +126,6 @@ class TelemetryReceiver {
   }
   uint32_t epoch() const { return guard.epoch(); }
   uint32_t counter() const { return guard.counter(); }
+  uint32_t missingPackets() const { return missing_; }
 };
 }

@@ -128,8 +128,14 @@ def test_old_calibration_and_network_settings():
     assert c["broker_host"] == "10.0.0.2" and c["mqtt_username"] == "existing_user"
     assert old["test_mode"] is True and old["overflow_cm"] == 50  # input not mutated
 
+def _dummy_ca(tmp_path):
+    certs = tmp_path / "markaz/broker/certs"
+    certs.mkdir(parents=True, exist_ok=True)
+    (certs / "ca.crt").write_text("-----BEGIN CERTIFICATE-----\ndummy-test-ca\n-----END CERTIFICATE-----\n")
+
 def test_write_pair_and_credential_separation(tmp_path):
     (tmp_path / "markaz").mkdir()
+    _dummy_ca(tmp_path)
     shutil.copyfile(ROOT / "markaz/configure.py", tmp_path / "markaz/configure.py")
     module = link.load_markaz_module(tmp_path)
     profile = link.make_profile(868, "high")
@@ -149,7 +155,7 @@ def test_write_pair_and_credential_separation(tmp_path):
     assert "LINK_KEY[16]" in header and "52,52" in header  # 0x34 = 52 decimal
     markaz_header = (tmp_path / "markaz/firmware/include/local_config.h").read_text()
     assert "LINK_KEY_WITH_RAQIB" in markaz_header and "LINK_KEY_WITH_HARRIS" in markaz_header
-    assert "MQTT_TLS=false" in markaz_header
+    assert "MQTT_TLS=true" in markaz_header and "MQTT_PORT=8883" in markaz_header or "8883" in markaz_header
     haris_header = (tmp_path / "markaz/firmware/include/haris_local_config.h").read_text()
     assert ",".join(str(b) for b in bytes.fromhex(private["haris_key_hex"])) in haris_header
     assert "PRIVATE_SSID_TEST" not in haris_header and "PRIVATE_MQTT_PASSWORD_TEST" not in haris_header
@@ -175,6 +181,7 @@ def test_legacy_json_radio_mode_removed():
 
 def test_key_rotation(tmp_path):
     (tmp_path / "markaz").mkdir()
+    _dummy_ca(tmp_path)
     shutil.copyfile(ROOT / "markaz/configure.py", tmp_path / "markaz/configure.py")
     module = link.load_markaz_module(tmp_path)
     profile = link.make_profile(868, "high")

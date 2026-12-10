@@ -105,6 +105,10 @@ static void testWire() {
   // Wrong pairwise key cannot forge Raqib telemetry (stolen-Harris case).
   auto wrongKey = sealTelemetry(sampleTelemetry(80000), 2, 5, KEY_HARRIS);
   assert(receiver.accept(wrongKey.data(), wrongKey.size(), KEY_RAQIB, c.staleMs, s, reset, advanced, due, h) == oued_sec::Reject::BadTag);
+  // Gap accounting: counter jumps 4 -> 9, so counters 5..8 are counted missing.
+  auto afterGap = sealTelemetry(sampleTelemetry(90000), 2, 9);
+  assert(receiver.accept(afterGap.data(), afterGap.size(), KEY_RAQIB, c.staleMs, s, reset, advanced, due, h) == oued_sec::Reject::None);
+  assert(receiver.missingPackets() == 4);
   // Persisted epoch survives a receiver reboot: old epochs stay rejected.
   oued::TelemetryReceiver rebootedRx;
   rebootedRx.restore(2, 0);
@@ -118,13 +122,15 @@ static void testSecureFrames() {
   haris::Message m;
   m.epoch = 5; m.counter = 1; m.status = oued::OVERFLOW; m.fresh = true;
   m.levelMm = 725; m.etaSec = 120; m.ttlMs = 90000; m.challenge = 0xC0FFEE;
+  m.evidenceEpoch = 7; m.evidenceCounter = 99;
   uint8_t frame[64];
   size_t n = haris::encodeAlert(m, KEY_HARRIS, frame, sizeof(frame));
-  assert(n == 39); // slide 10: 11 header + 12 payload + 16 tag
+  assert(n == 47); // 11 header + 20 payload (incl. evidence echo) + 16 tag
   haris::Message decoded;
   assert(haris::decodeAlert(frame, n, KEY_HARRIS, guard, decoded) == oued_sec::Reject::None);
   assert(decoded.status == oued::OVERFLOW && decoded.levelMm == 725 && decoded.etaSec == 120 &&
-         decoded.ttlMs == 90000 && decoded.challenge == 0xC0FFEE);
+         decoded.ttlMs == 90000 && decoded.challenge == 0xC0FFEE &&
+         decoded.evidenceEpoch == 7 && decoded.evidenceCounter == 99);
   assert(haris::decodeAlert(frame, n, KEY_HARRIS, guard, decoded) == oued_sec::Reject::Replay);
   oued_sec::ReplayGuard guard2;
   assert(haris::decodeAlert(frame, n, KEY_RAQIB, guard2, decoded) == oued_sec::Reject::BadTag); // wrong pairwise key
@@ -134,10 +140,26 @@ static void testSecureFrames() {
   // Hello + Ack roundtrips on their own guards/counters.
   oued_sec::ReplayGuard harrisGuard;
   uint8_t hello[64];
-  size_t hn = haris::encodeHello(0xC0FFEE, KEY_HARRIS, 3, 1, hello, sizeof(hello));
+  const uint32_t fp = oued_sec::helloFingerprint(KEY_HARRIS, "test-config");
+  size_t hn = haris::encodeHello(0xC0FFEE, KEY_HARRIS, 3, 1, fp, hello, sizeof(hello));
   assert(hn == 27);
   uint32_t challenge = 0;
-  assert(haris::decodeHello(hello, hn, KEY_HARRIS, harrisGuard, challenge) == oued_sec::Reject::None && challenge == 0xC0FFEE);
+  assert(haris::decodeHello(hello, hn, KEY_HARRIS, harrisGuard, challenge, nullptr, nullptr, fp) == oued_sec::Reject::None && challenge == 0xC0FFEE);
+  { // Same key, wrong configuration generation: fingerprint mismatch rejected.
+    oued_sec::ReplayGuard g;
+    assert(haris::decodeHello(hello, hn, KEY_HARRIS, g, challenge, nullptr, nullptr, fp ^ 0xFFu) == oued_sec::Reject::Implausible);
+  }
+  { // SHA-256 reference vectors + fingerprint stability (cross-checked vs OpenSSL).
+    uint8_t digest[32];
+    oued_sec::sha256(reinterpret_cast<const uint8_t *>("abc"), 3, digest);
+    const uint8_t expectAbc[32] = {0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+                                   0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad};
+    assert(!memcmp(digest, expectAbc, 32));
+    uint8_t seqKey[16];
+    for (int i = 0; i < 16; ++i) seqKey[i] = uint8_t(i);
+    assert(oued_sec::keyFingerprint(seqKey) == 0x26cb45beu);
+    assert(oued_sec::helloFingerprint(seqKey, "0123456789abcdef") == 0x35bf3f6au);
+  }
   assert(haris::decodeHello(hello, hn, KEY_HARRIS, harrisGuard, challenge) == oued_sec::Reject::Replay);
   haris::Ack ack{5, 1, true, false};
   uint8_t ackFrame[64];

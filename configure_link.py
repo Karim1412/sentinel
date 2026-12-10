@@ -126,6 +126,10 @@ def adapt_markaz(old, profile):
     c.update(UNIT_CONTRACT)
     c.update(
         test_mode=False, radio_confirmed=True, frequency_mhz=profile["frequency_mhz"],
+        # TLS by default for every wizard-produced profile; the interactive
+        # wizard may deliberately opt back to plaintext lab mode afterwards.
+        mqtt_tls=True, broker_port=8883,
+        mqtt_ca_file=c.get("mqtt_ca_file") or "broker/certs/ca.crt",
         allow_legacy_json=False, tamper_gpio=profile["tamper_gpio"], stale_seconds=90,
         topic_prefix="oued/v3/markaz", haris_enabled=False,
         distance_min_cm=2, distance_max_cm=400, sensor_datum_cm=None,

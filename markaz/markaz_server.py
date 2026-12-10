@@ -5,6 +5,7 @@ import csv
 from copy import deepcopy
 from datetime import datetime,timezone
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import hashlib
 import io
 import json
 import math
@@ -40,6 +41,13 @@ def validate_packet(p,c):
     fail_if(l.get('transport')!=('USB_TEST' if c['test_mode'] else 'LoRa'),'wrong_transport')
     fail_if(l.get('integrity') not in {'aes128_gcm_authenticated','serial_test_json_unverified','legacy_json_unverified'},'unknown_input_integrity')
     for k in ('accepted','rejected'):fail_if(not integer(l.get(k)),'invalid_packet_counter')
+    for k in ('last_epoch','last_counter','missing_packets'):
+        if k in l:fail_if(not integer(l.get(k)),'invalid_'+k)
+    for k in ('key_fingerprint_raqib','key_fingerprint_haris'):
+        if k in l:
+            v=l.get(k);fail_if(not (isinstance(v,str) and len(v)==8 and all(ch in '0123456789abcdef' for ch in v)),'invalid_'+k)
+    for k in ('tamper_markaz','tamper_raqib'):
+        if k in l:fail_if(type(l.get(k)) is not bool,'invalid_'+k)
     fail_if(not bounded(l.get('sensor_age_ms'),0,2**53-1,True),'invalid_source_age')
     fail_if(l['fresh'] and (l['sensor_age_ms'] is None or l['sensor_age_ms']>c['stale_seconds']*1000),'inconsistent_freshness')
     for field,setting in [('humidity','humidity_unit'),('raindrop','raindrop_unit'),('water_level','water_unit'),('rain_sound','rain_sound_unit')]:
@@ -84,30 +92,164 @@ def validate_packet(p,c):
         fail_if(h.get(k) is True and not h['receipt_confirmed'],'execution_without_receipt')
     return p
 
+GENESIS_HASH='0'*64
+
+def _chain_hash(prev,base):
+    return hashlib.sha256((prev+json.dumps(base,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()
+
+def _tail_chain_hash(path):
+    try:
+        lines=[line for line in Path(path).read_text(encoding='utf-8').splitlines() if line.strip()]
+        if lines:
+            last=json.loads(lines[-1]);value=last.get('hash')
+            if isinstance(value,str) and len(value)==64:return value
+    except (OSError,ValueError,TypeError):
+        pass
+    return GENESIS_HASH
+
+def verify_chain_file(path,public_key=None):
+    """Verify a hash-chained JSONL record file (audit log or trust receipts)."""
+    path=Path(path);result={'valid':True,'count':0,'signed':False,'error':None}
+    if not path.is_file():return result
+    prev=GENESIS_HASH
+    try:
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if not line.strip():continue
+            record=json.loads(line);result['count']+=1
+            base={k:v for k,v in record.items() if k not in ('prev_hash','hash','signature','signer_fingerprint')}
+            if record.get('prev_hash')!=prev or record.get('hash')!=_chain_hash(prev,base):
+                result.update(valid=False,error=f"hash_mismatch_at_record_{result['count']}");return result
+            signature=record.get('signature')
+            if signature:
+                result['signed']=True
+                if public_key is None:
+                    result.update(valid=False,error=f"signature_without_public_key_at_record_{result['count']}");return result
+                from cryptography.exceptions import InvalidSignature
+                public_key.verify(bytes.fromhex(signature),bytes.fromhex(record['hash']))
+            prev=record['hash']
+    except Exception as e:
+        result.update(valid=False,error=str(e))
+    return result
+
+def verify_audit_chain(path):
+    return verify_chain_file(path)
+
 class AuditLog:
-    """Append-only JSON-lines security audit trail (never contains passwords)."""
+    """Append-only, hash-chained JSON-lines security audit trail (never passwords)."""
     def __init__(self,path):
         self.path=Path(path) if path else None;self.lock=threading.Lock()
+        self.last_hash=_tail_chain_hash(self.path) if self.path else GENESIS_HASH
     def write(self,event,**fields):
         if not self.path:return
         record={'at_utc':utc(),'event':event,**fields}
         try:
             with self.lock:
+                record_hash=_chain_hash(self.last_hash,record)
+                full={'prev_hash':self.last_hash,**record,'hash':record_hash}
                 self.path.parent.mkdir(parents=True,exist_ok=True)
-                with self.path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(record)+'\n')
+                with self.path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(full)+'\n')
+                self.last_hash=record_hash
         except OSError as e:
             print(f'Security audit write failed: {e}',flush=True)
 
 class Store:
-    def __init__(self,c,db,audit_path=None):
+    def __init__(self,c,db,audit_path=None,receipts_path=None):
         self.config=c;self.lock=threading.RLock();self.pending={};self.latest=None
-        self.audit=AuditLog(audit_path if audit_path is not None else Path(db).parent/'security_audit.jsonl')
+        base=Path(db).parent
+        self.audit=AuditLog(audit_path if audit_path is not None else base/'security_audit.jsonl')
+        self.receipts_path=Path(receipts_path) if receipts_path is not None else base/'trust_receipts.jsonl'
+        self.receipts=[];self._receipt_prev=GENESIS_HASH;self._last_alert_key=None
+        self._signing_key,self._public_key,self._signer_fp=self._load_or_create_signer(base)
+        self._load_receipts()
         self.received_at=0.;self.rtt=0.;self.mqtt_connected=False
         self.accepted=0;self.rejected=0;self.reason=None;self.identity=None;self.retired_boots=[]
         self.db=sqlite3.connect(str(db),check_same_thread=False)
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('CREATE TABLE IF NOT EXISTS readings(config TEXT,boot INTEGER,packet INTEGER,at_utc TEXT,payload TEXT,PRIMARY KEY(config,boot,packet))')
         self.db.commit()
+    @staticmethod
+    def _load_or_create_signer(parent):
+        """Ed25519 checkpoint signer kept beside the runtime DB (never in git)."""
+        try:
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        except Exception:
+            return None,None,None
+        try:
+            parent=Path(parent);parent.mkdir(parents=True,exist_ok=True)
+            key_path=parent/'receipt_signing_key.pem';pub_path=parent/'receipt_signing_public.pem'
+            if key_path.is_file():
+                private=serialization.load_pem_private_key(key_path.read_bytes(),password=None)
+            else:
+                private=Ed25519PrivateKey.generate()
+                key_path.write_bytes(private.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+                try:key_path.chmod(0o600)
+                except OSError:pass
+            public=private.public_key()
+            pub_pem=public.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+            pub_path.write_bytes(pub_pem)
+            return private,public,hashlib.sha256(pub_pem).hexdigest()[:16]
+        except Exception:
+            return None,None,None
+    def _load_receipts(self):
+        self._receipt_prev=_tail_chain_hash(self.receipts_path)
+        try:
+            for line in self.receipts_path.read_text(encoding='utf-8').splitlines():
+                if line.strip():self.receipts.append(json.loads(line))
+            self.receipts=self.receipts[-100:]
+        except (OSError,ValueError):
+            self.receipts=[]
+    def _maybe_receipt(self,p):
+        a=p['alert'];l=p['link'];h=p['haris']
+        key=(p['boot_id'],a['status'],a['observed_status'],a['held'],a['fresh'])
+        if key==self._last_alert_key:return
+        self._last_alert_key=key
+        base={'event':'alert_decision','at_utc':utc(),'boot_id':p['boot_id'],'report_seq':p['report_seq'],
+              'config_id':p['config_id'],'firmware_version':p.get('firmware_version'),
+              'source':{'node_id':1,'epoch':l.get('last_epoch'),'counter':l.get('last_counter')},
+              'verification':{'integrity':l.get('integrity'),'accepted':l.get('accepted'),'rejected':l.get('rejected'),
+                               'missing_packets':l.get('missing_packets'),'last_error':l.get('last_error'),
+                               'fresh':l.get('fresh'),'tamper_raqib':l.get('tamper_raqib'),'tamper_markaz':l.get('tamper_markaz')},
+              'decision':{'status':a['status'],'observed_status':a['observed_status'],'held':a['held'],'fresh':a['fresh'],
+                          'reason':a.get('reason'),'voice_id':a.get('voice_id')},
+              'delivery':{'status':h.get('status'),'sent_sequence':h.get('sent_sequence'),
+                          'acknowledged_sequence':h.get('acknowledged_sequence'),'receipt_confirmed':h.get('receipt_confirmed')}}
+        record_hash=_chain_hash(self._receipt_prev,base)
+        signature=self._signing_key.sign(bytes.fromhex(record_hash)).hex() if self._signing_key else None
+        record={'prev_hash':self._receipt_prev,'hash':record_hash,'signature':signature,'signer_fingerprint':self._signer_fp,**base}
+        try:
+            self.receipts_path.parent.mkdir(parents=True,exist_ok=True)
+            with self.receipts_path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(record)+'\n')
+        except OSError as e:
+            print(f'Trust receipt write failed: {e}',flush=True);return
+        self._receipt_prev=record_hash;self.receipts.append(record);self.receipts=self.receipts[-100:]
+        self.audit.write('trust_receipt_created',receipt_hash=record_hash,signed=bool(signature))
+    def verify_receipt_chain(self):
+        return verify_chain_file(self.receipts_path,public_key=self._public_key)
+    def _trust_state(self,p,connected,live):
+        if not p:return {'state':'UNKNOWN','reasons':['no_data'],'integrity':None,'tamper_raqib':False,'tamper_markaz':False}
+        l=p['link'];reasons=[]
+        tamper=bool(l.get('tamper_markaz') or l.get('tamper_raqib'))
+        bad_integrity=l.get('integrity')!='aes128_gcm_authenticated' and not self.config['test_mode']
+        if tamper:reasons.append('tamper_detected')
+        if bad_integrity:reasons.append('integrity_not_aes_gcm')
+        if tamper or bad_integrity:state='UNTRUSTED'
+        elif self.config['test_mode']:state='DEGRADED';reasons.append('serial_test_fixture')
+        elif not connected:state='DEGRADED';reasons.append('markaz_disconnected')
+        elif not live:state='DEGRADED';reasons.append('stale_or_unfresh_measurements')
+        else:state='NORMAL'
+        err=l.get('last_error')
+        if err and err!='none' and state=='NORMAL':state='DEGRADED';reasons.append(err)
+        return {'state':state,'reasons':reasons,'integrity':l.get('integrity'),
+                'tamper_raqib':bool(l.get('tamper_raqib')),'tamper_markaz':bool(l.get('tamper_markaz'))}
+    def security(self,at=None):
+        st=self.status(at=at)
+        with self.lock:receipts=deepcopy(self.receipts[-20:])
+        return {'trust':st['trust'],'live':st['live'],'mqtt_connected':st['mqtt_connected'],
+                'markaz_connected':st['markaz_connected'],'accepted_reports':st['accepted_reports'],
+                'rejected_reports':st['rejected_reports'],'last_rejection':st['last_rejection'],
+                'audit_chain':verify_audit_chain(self.audit.path) if self.audit.path else {'valid':True,'count':0,'signed':False,'error':None},
+                'receipt_chain':self.verify_receipt_chain(),'receipts':receipts,'signer_fingerprint':self._signer_fp}
     def issue(self,at=None):
         now=time.monotonic() if at is None else at
         with self.lock:
@@ -129,6 +271,7 @@ class Store:
                     else:self.retired_boots=(self.retired_boots+[self.identity[0]])[-16:]
                 del self.pending[request];self.identity=identity;self.latest=p;self.received_at=now;self.rtt=now-issued
                 self.accepted+=1;self.reason=None
+                self._maybe_receipt(p)
                 if p['link']['fresh'] and p['link']['accepted']>0:
                     self.db.execute('INSERT OR IGNORE INTO readings VALUES(?,?,?,?,?)',
                         (config_id(self.config),p['boot_id'],p['link']['accepted'],utc(),json.dumps(p,allow_nan=False)))
@@ -164,6 +307,7 @@ class Store:
             return {'version':'3.0.0','server_time_utc':utc(),'live':live,'markaz_connected':connected,
                     'mqtt_connected':self.mqtt_connected,'source_age_seconds':round(source_age,1) if source_age is not None else None,
                     'accepted_reports':self.accepted,'rejected_reports':self.rejected,'last_rejection':self.reason,
+                    'trust':self._trust_state(p,connected,live),
                     'config':public,'data':p}
     def records(self,limit=180):
         with self.lock:
@@ -233,6 +377,7 @@ def handler(store,assets):
         def do_GET(self):
             path=urlsplit(self.path).path
             if path=='/api/status':body=json.dumps(store.status(),allow_nan=False).encode();kind='application/json'
+            elif path=='/api/security':body=json.dumps(store.security(),allow_nan=False).encode();kind='application/json'
             elif path=='/api/history':body=json.dumps(store.history(),allow_nan=False).encode();kind='application/json'
             elif path=='/api/export.csv':body=store.csv().encode();kind='text/csv'
             elif path in ('/','/app.js','/style.css'):

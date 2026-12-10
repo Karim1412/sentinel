@@ -5,6 +5,8 @@
 namespace oued {
 struct LinkInfo {
   bool radioReady=false; uint32_t accepted=0,rejected=0; double rssi=NAN,snr=NAN;
+  uint32_t lastEpoch=0,lastCounter=0,missingPackets=0;
+  uint32_t raqibKeyFp=0,harisKeyFp=0; // non-secret SHA-256 key fingerprints
   bool tamperMarkaz=false;
   const char *error="none";
 };
@@ -25,6 +27,9 @@ inline void snapshot(JsonDocument &d,Engine &engine,uint64_t now,const Settings 
   l["accepted"]=link.accepted;l["rejected"]=link.rejected;l["last_error"]=link.error;
   l["transport"]=demo?"USB_TEST":"LoRa";
   l["integrity"]=engine.sample().sequenced?"aes128_gcm_authenticated":"serial_test_json_unverified";
+  l["last_epoch"]=link.lastEpoch;l["last_counter"]=link.lastCounter;l["missing_packets"]=link.missingPackets;
+  {char fp[9];snprintf(fp,sizeof(fp),"%08lx",(unsigned long)link.raqibKeyFp);l["key_fingerprint_raqib"]=fp;
+   snprintf(fp,sizeof(fp),"%08lx",(unsigned long)link.harisKeyFp);l["key_fingerprint_haris"]=fp;}
   l["tamper_markaz"]=link.tamperMarkaz;
   l["tamper_raqib"]=engine.received()?engine.sample().tamper:false;
   jsonNumber(l,"rssi_dbm",fresh?link.rssi:NAN);jsonNumber(l,"snr_db",fresh?link.snr:NAN);

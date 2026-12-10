@@ -9,8 +9,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--role", choices=("raqib", "markaz"), required=True)
     parser.add_argument("--port", required=True)
+    parser.add_argument("--signed", action="store_true",
+                        help="Flash the Secure Boot signed image (build first; see security/flash_signed.py).")
     args = parser.parse_args()
     check_pair()
+    if args.signed:
+        print(f"Flashing SIGNED {args.role.upper()} image to {args.port}; close serial monitors first.", flush=True)
+        return subprocess.call([sys.executable, str(ROOT / "security/flash_signed.py"),
+                                "--role", args.role, "--port", args.port])
     from serial.tools import list_ports
     found = {p.device.lower(): p for p in list_ports.comports()}
     device = found.get(args.port.lower())

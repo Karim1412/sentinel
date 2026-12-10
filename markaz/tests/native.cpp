@@ -69,18 +69,33 @@ void test_engine(){
  inverse.ingest(value(10,95),2000);assert(inverse.rain(2000).state==std::string("dry_like"));
 }
 void test_haris(){
- uint8_t key[32];memset(key,0x12,32);char frame[256];haris::Message a;
- a.boot=UINT32_MAX;a.seq=UINT32_MAX;a.status=OVERFLOW;a.fresh=true;a.held=true;a.levelMm=4000;a.etaSec=0;a.ttl=180000;
- strcpy(a.nonce,"1234567890abcdef");
- auto n=haris::encode(a,key,frame,sizeof(frame));assert(n&&n<=255);
- haris::Message b;assert(haris::decode(frame,n,key,b));assert(b.status==OVERFLOW&&b.seq==UINT32_MAX);
- auto saved=frame[n-5];frame[n-5]^=1;assert(!haris::decode(frame,n,key,b));frame[n-5]=saved;
- uint8_t wrong[32]={0};assert(!haris::decode(frame,n,wrong,b));
- haris::Ack ack{a.boot,a.seq,false,false},decoded;strcpy(ack.nonce,a.nonce);auto an=haris::encodeAck(ack,key,frame,sizeof(frame));
- assert(an&&haris::decodeAck(frame,an,key,decoded));assert(!decoded.played&&!decoded.displayed);
- assert(!haris::decodeAck(frame,an,wrong,decoded));
- auto hn=haris::encodeHello(a.nonce,key,frame,sizeof(frame));char nonce[17];assert(hn&&haris::decodeHello(frame,hn,key,nonce));
- assert(!strcmp(nonce,a.nonce));assert(!haris::decodeHello(frame,hn,wrong,nonce));
+ // AES-128-GCM Harris protocol: roundtrip, replay, tamper and wrong-key rejection.
+ uint8_t key[16];memset(key,0x12,16);uint8_t wrong[16]={0};uint8_t frame[64];
+ haris::Message a;a.epoch=UINT32_MAX;a.counter=UINT32_MAX;a.status=OVERFLOW;a.fresh=true;a.held=true;
+ a.levelMm=4000;a.etaSec=0;a.ttlMs=180000;a.challenge=0x1234abcd;
+ auto n=haris::encodeAlert(a,key,frame,sizeof(frame));assert(n==39);
+ oued_sec::ReplayGuard guard;haris::Message b;
+ assert(haris::decodeAlert(frame,n,key,guard,b)==oued_sec::Reject::None);
+ assert(b.status==OVERFLOW&&b.counter==UINT32_MAX&&b.levelMm==4000&&b.challenge==0x1234abcd);
+ // Same sealed frame again is a replay, even though the tag is valid.
+ assert(haris::decodeAlert(frame,n,key,guard,b)==oued_sec::Reject::Replay);
+ auto saved=frame[n-5];frame[n-5]^=1;
+ oued_sec::ReplayGuard guard2;assert(haris::decodeAlert(frame,n,key,guard2,b)==oued_sec::Reject::BadTag);frame[n-5]=saved;
+ oued_sec::ReplayGuard guard3;assert(haris::decodeAlert(frame,n,wrong,guard3,b)==oued_sec::Reject::BadTag);
+ oued_sec::ReplayGuard harrisGuard;
+ haris::Ack ack{a.epoch,a.counter,false,false},decoded;
+ auto an=haris::encodeAck(ack,key,7,1,frame,sizeof(frame));
+ assert(an==39&&haris::decodeAck(frame,an,key,harrisGuard,decoded)==oued_sec::Reject::None);
+ assert(!decoded.played&&!decoded.displayed&&decoded.ackedCounter==UINT32_MAX);
+ oued_sec::ReplayGuard harrisGuard2;assert(haris::decodeAck(frame,an,wrong,harrisGuard2,decoded)==oued_sec::Reject::BadTag);
+ auto hn=haris::encodeHello(a.challenge,key,7,2,frame,sizeof(frame));uint32_t challenge=0;
+ assert(hn==27&&haris::decodeHello(frame,hn,key,harrisGuard,challenge)==oued_sec::Reject::None);
+ assert(challenge==a.challenge);
+ oued_sec::ReplayGuard harrisGuard3;assert(haris::decodeHello(frame,hn,wrong,harrisGuard3,challenge)==oued_sec::Reject::BadTag);
+ // JSON-era frames are no longer a Harris frame type.
+ const char *legacy="{\"v\":3,\"t\":\"alert\"}";
+ oued_sec::ReplayGuard guard4;
+ assert(haris::decodeAlert((const uint8_t*)legacy,strlen(legacy),key,guard4,b)!=oued_sec::Reject::None);
 }
 int main(int argc,char **argv){
  if(argc>1&&std::string(argv[1])=="snapshot"){

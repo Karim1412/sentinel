@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import secrets
 import sqlite3
+import ssl
 import threading
 import time
 from urllib.parse import urlsplit
@@ -37,7 +38,7 @@ def validate_packet(p,c):
     l,raw,r,w,a,h=(p[k] for k in ('link','raw','rain','water','alert','haris'))
     fail_if(type(l.get('fresh')) is not bool or type(l.get('radio_ready')) is not bool,'invalid_link')
     fail_if(l.get('transport')!=('USB_TEST' if c['test_mode'] else 'LoRa'),'wrong_transport')
-    fail_if(l.get('integrity') not in {'sequence_checked_unauthenticated','legacy_json_unverified'},'unknown_input_integrity')
+    fail_if(l.get('integrity') not in {'aes128_gcm_authenticated','serial_test_json_unverified','legacy_json_unverified'},'unknown_input_integrity')
     for k in ('accepted','rejected'):fail_if(not integer(l.get(k)),'invalid_packet_counter')
     fail_if(not bounded(l.get('sensor_age_ms'),0,2**53-1,True),'invalid_source_age')
     fail_if(l['fresh'] and (l['sensor_age_ms'] is None or l['sensor_age_ms']>c['stale_seconds']*1000),'inconsistent_freshness')
@@ -83,9 +84,24 @@ def validate_packet(p,c):
         fail_if(h.get(k) is True and not h['receipt_confirmed'],'execution_without_receipt')
     return p
 
+class AuditLog:
+    """Append-only JSON-lines security audit trail (never contains passwords)."""
+    def __init__(self,path):
+        self.path=Path(path) if path else None;self.lock=threading.Lock()
+    def write(self,event,**fields):
+        if not self.path:return
+        record={'at_utc':utc(),'event':event,**fields}
+        try:
+            with self.lock:
+                self.path.parent.mkdir(parents=True,exist_ok=True)
+                with self.path.open('a',encoding='utf-8') as stream:stream.write(json.dumps(record)+'\n')
+        except OSError as e:
+            print(f'Security audit write failed: {e}',flush=True)
+
 class Store:
-    def __init__(self,c,db):
+    def __init__(self,c,db,audit_path=None):
         self.config=c;self.lock=threading.RLock();self.pending={};self.latest=None
+        self.audit=AuditLog(audit_path if audit_path is not None else Path(db).parent/'security_audit.jsonl')
         self.received_at=0.;self.rtt=0.;self.mqtt_connected=False
         self.accepted=0;self.rejected=0;self.reason=None;self.identity=None;self.retired_boots=[]
         self.db=sqlite3.connect(str(db),check_same_thread=False)
@@ -97,7 +113,7 @@ class Store:
         with self.lock:
             self.pending={k:v for k,v in self.pending.items() if 0<=now-v<=8}
             key=secrets.token_hex(16);self.pending[key]=now;return key
-    def ingest(self,raw,retained=False,at=None):
+    def ingest(self,raw,retained=False,at=None,topic='unknown'):
         now=time.monotonic() if at is None else at
         with self.lock:
             try:
@@ -119,7 +135,9 @@ class Store:
                     self.db.commit()
                 return True
             except (ValueError,TypeError,KeyError,OverflowError) as e:
-                self.rejected+=1;self.reason=str(e);return False
+                self.rejected+=1;self.reason=str(e)
+                self.audit.write('mqtt_packet_rejected',reason=str(e),topic=topic,retained=bool(retained))
+                return False
     def status(self,at=None):
         now=time.monotonic() if at is None else at
         with self.lock:
@@ -164,16 +182,33 @@ class Store:
     def close(self):
         with self.lock:self.db.close()
 
+def tls_context(c):
+    """TLS context for the dashboard MQTT connection (server-authenticated)."""
+    if not c.get('mqtt_tls'):return None
+    ca=Path(c.get('mqtt_ca_file') or '')
+    if not ca.is_absolute():ca=ROOT/ca
+    if not ca.is_file():raise ValueError(f'MQTT TLS is on but the broker CA file was not found: {ca}. Run broker_setup.py.')
+    context=ssl.create_default_context(cafile=str(ca))
+    context.check_hostname=True;context.verify_mode=ssl.CERT_REQUIRED
+    return context
+
 class Bridge:
     def __init__(self,store,password):
         self.store=store;self.stop=threading.Event();self.subscribed=threading.Event()
         self.client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='oued_ui_'+secrets.token_hex(6))
-        self.client.username_pw_set(store.config['mqtt_username'],password)
+        # The dashboard uses its own least-privilege account (oued_ui), never
+        # the Markaz device account or its password.
+        ui_user=store.config.get('mqtt_username_ui') or store.config['mqtt_username']
+        self.client.username_pw_set(ui_user,password)
+        context=tls_context(store.config)
+        if context is not None:self.client.tls_set_context(context)
         self.client.on_connect=self.on_connect;self.client.on_disconnect=self.on_disconnect
         self.client.on_message=self.on_message;self.client.on_subscribe=self.on_subscribe
         self.thread=threading.Thread(target=self.loop,daemon=True)
     def on_connect(self,c,u,flags,reason,properties):
         with self.store.lock:self.store.mqtt_connected=not reason.is_failure
+        if reason.is_failure:
+            self.store.audit.write('mqtt_connect_failed',reason=str(reason),tls=bool(self.store.config.get('mqtt_tls')))
         if not reason.is_failure:c.subscribe(self.store.config['topic_prefix']+'/state',qos=0)
     def on_subscribe(self,c,u,mid,reasons,properties):
         if reasons and not any(r.is_failure for r in reasons):self.subscribed.set()
@@ -181,7 +216,7 @@ class Bridge:
         self.subscribed.clear()
         with self.store.lock:self.store.mqtt_connected=False;self.store.pending.clear()
     def on_message(self,c,u,m):
-        if m.topic==self.store.config['topic_prefix']+'/state':self.store.ingest(m.payload,m.retain)
+        if m.topic==self.store.config['topic_prefix']+'/state':self.store.ingest(m.payload,m.retain,topic=m.topic)
     def loop(self):
         while not self.stop.is_set():
             if self.subscribed.is_set() and self.client.is_connected():
@@ -216,7 +251,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--root',type=Path,default=ROOT)
     args=parser.parse_args();root=args.root.resolve();c,p=load(root)
     runs=root/'runs';runs.mkdir(exist_ok=True)
-    store=Store(c,runs/('test.sqlite' if c['test_mode'] else 'markaz.sqlite'));bridge=Bridge(store,p['mqtt_password'])
+    store=Store(c,runs/('test.sqlite' if c['test_mode'] else 'markaz.sqlite'));bridge=Bridge(store,p.get('mqtt_password_ui') or p['mqtt_password'])
     server=ThreadingHTTPServer(('127.0.0.1',c['http_port']),handler(store,root/'dashboard'))
     print(f"Markaz dashboard: http://127.0.0.1:{c['http_port']} | {'SERIAL TEST' if c['test_mode'] else 'LIVE'}",flush=True)
     print('Markaz calculates the results. This server records/displays them. Keep this window open.',flush=True)

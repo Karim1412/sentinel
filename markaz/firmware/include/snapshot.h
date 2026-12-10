@@ -5,6 +5,7 @@
 namespace oued {
 struct LinkInfo {
   bool radioReady=false; uint32_t accepted=0,rejected=0; double rssi=NAN,snr=NAN;
+  bool tamperMarkaz=false;
   const char *error="none";
 };
 struct HarisInfo {
@@ -23,7 +24,9 @@ inline void snapshot(JsonDocument &d,Engine &engine,uint64_t now,const Settings 
   if(engine.received())l["sensor_age_ms"]=engine.age(now);else l["sensor_age_ms"]=nullptr;
   l["accepted"]=link.accepted;l["rejected"]=link.rejected;l["last_error"]=link.error;
   l["transport"]=demo?"USB_TEST":"LoRa";
-  l["integrity"]=engine.sample().sequenced?"sequence_checked_unauthenticated":"legacy_json_unverified";
+  l["integrity"]=engine.sample().sequenced?"aes128_gcm_authenticated":"serial_test_json_unverified";
+  l["tamper_markaz"]=link.tamperMarkaz;
+  l["tamper_raqib"]=engine.received()?engine.sample().tamper:false;
   jsonNumber(l,"rssi_dbm",fresh?link.rssi:NAN);jsonNumber(l,"snr_db",fresh?link.snr:NAN);
   auto raw=d.createNestedObject("raw");const auto &sample=engine.sample();
   jsonNumber(raw,"humidity",fresh?sample.humidity:NAN);jsonNumber(raw,"raindrop",fresh?sample.raindrop:NAN);

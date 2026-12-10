@@ -1,6 +1,6 @@
-# Oued Sentinel — Raqib and Markaz integration 3.1
+# Oued Sentinel — Raqib and Markaz integration 3.2 (cybersecurity release)
 
-This package adapts the uploaded Node B sensor sender to the existing Markaz v3 receiver. Raqib transmits LoRa JSON. Markaz alone connects to Wi-Fi/MQTT and runs the warning calculations. The included dashboard reads Markaz through MQTT.
+This package adapts the uploaded Node B sensor sender to the existing Markaz v3 receiver. Raqib transmits authenticated, encrypted LoRa frames (**AES-128-GCM**, see “Cyber security” below and `SECURITY.md`). Markaz alone connects to Wi-Fi/MQTT **over TLS** and runs the warning calculations. The included dashboard reads Markaz through MQTT over TLS.
 
 Use the scripts in THIS TOP-LEVEL FOLDER. The markaz subfolder also retains its original tools, but the top-level scripts use one Python environment and check that both roles share the same configuration.
 
@@ -15,6 +15,7 @@ Use the scripts in THIS TOP-LEVEL FOLDER. The markaz subfolder also retains its 
 - Added boot ID, sequence, sample uptime and sample age to the four sensor keys. Markaz rejects duplicate/out-of-order data and resets its history on reboot.
 - Sent fresh readings roughly every 10–11 seconds, with jitter and an engineering airtime cap, instead of rapid ping/pong tests.
 - Added one configuration wizard, configuration consistency checks, separate upload commands, and a credential-safe Git ignore file.
+- **Cybersecurity (slides 09–10, implemented):** AES-128-GCM binary LoRa frames with pairwise keys, boot-epoch + counter anti-replay, expiry and plausibility checks; MQTT over TLS with a least-privilege ACL and separate device/dashboard accounts; audit logging; tamper-switch inputs; and Secure Boot V2 firmware signing (`security/sign_firmware.py`). Plaintext JSON on the radio is no longer accepted. See `SECURITY.md`; the summary is in “Cyber security” below.
 
 ## Start on Windows
 
@@ -129,7 +130,7 @@ With a measured mounting datum of 100 cm, Markaz derives water depth as 100 - 67
 
 Sound values are usually negative dBFS. The earlier positive example 72 is not a dBFS reading and must not be substituted for a measured microphone value.
 
-The four original sensor keys are always present. The extra flat fields provide ordering/freshness information and are supported by Markaz v3. To use only four keys, deliberately set include_metadata to false in config/link.json and allow_legacy_json to true in markaz/config/local.json, run configure_link.bat --regenerate, and reflash/restart both roles. This removes source sequencing checks.
+On the radio the four sensor values travel inside the encrypted binary telemetry payload (16 B) with an authenticated sample time, age and tamper flag — there is no plaintext or legacy-JSON mode any more (`allow_legacy_json` must be false). The JSON example above is the *decoded* shape only, retained so the sensor meaning stays readable. The flat `src/boot/seq/ms/age_ms` ordering information is now carried by the authenticated header (node, boot epoch, counter) plus the encrypted sample time/age; sequence checking is backed by cryptography, not by trust in cleartext fields.
 
 ## Existing wiring retained
 
@@ -163,14 +164,57 @@ Rain-plate wetness and microphone activity remain relative sensor indications. T
 
 ADC readings alone cannot establish whether a probe is physically connected. Disable absent analog probes in configuration. Acoustic correctness, ultrasonic response over real water, and over-the-air range/delivery still need tests on your physical installation.
 
-## Security and source files
+## Cyber security
 
-This compatibility release sends plaintext JSON. The original encrypted handshake and ping/pong protocol have been removed because Markaz v3 does not implement them. Sequence checking is not authentication.
+Implemented from the cybersecurity slides (09 “Trusted data before physical
+action”, 10 “Secure every frame, spend few bytes”). Full operator detail,
+provisioning commands and residual risks: **`SECURITY.md`**. In short:
 
-The teammate's PSK and private-key file are NOT included. Raqib has no MQTT credentials. Markaz generates its own local header from private settings on your computer. Do not commit generated headers, private settings or backup files; the supplied ignore rules cover them.
+**Radio link — AES-128-GCM, pairwise keys, anti-replay.** Every LoRa frame
+is `header(11 B, authenticated AAD: node 2 B ‖ type 1 B ‖ boot epoch 4 B ‖
+counter 4 B) ‖ encrypted payload ‖ GCM tag`. The 12-byte nonce
+(`node ‖ epoch ‖ counter ‖ 0x0000`) is rebuilt by the receiver and never
+sent; the epoch is bumped in flash on every reboot so no (key, nonce) pair
+repeats. Telemetry uses an 8-byte tag (35 B/frame, vs ≈90 B JSON); alerts
+and acknowledgements use the full 16-byte tag (39 B). Raqib↔Markaz and
+Markaz↔Harris use **different** AES-128 keys — a stolen Harris cannot forge
+Raqib readings. Receivers verify the tag first, then epoch/counter replay
+state, then expiry, then plausibility; a forged, replayed, stale or
+implausible frame is dropped and serial-logged (`[SEC] REJECT …`), and
+Markaz’s local warning rules keep the final say over display/barrier state.
+`configure_link.bat --rotate-keys` rotates both link keys.
 
-Main firmware: raqib/src/main.cpp and markaz/firmware/src/main.cpp.
-Shared setup: configure_link.py.
-Sensor and packet tests: tests/.
-Review: REVIEW.md.
-Validation results: VALIDATION.md and reports/.
+**Gateway access — MQTT over TLS + ACL + audit.** Markaz verifies the
+broker certificate (CA embedded at configure time) and refuses plaintext
+when TLS is on; the dashboard does the same with its **own** MQTT account.
+`markaz/broker_setup.py` generates the local CA/broker certificate, hashed
+passwords and the least-privilege ACL (device: publish state/presence,
+subscribe requests only; dashboard: read state, publish requests only).
+Broker and dashboard write audit logs; the dashboard still binds
+127.0.0.1 only.
+
+**Device integrity — signed updates.** `security/sign_firmware.py`
+generates a Secure Boot V2 RSA-3072 signing key, signs firmware images and
+verifies the signatures. Secure Boot V2 eFuse burning and flash encryption
+are a deliberate, documented bench ceremony in `SECURITY.md` (irreversible —
+the repo does not automate it). Harris images contain only their link key
+and radio profile — no Wi-Fi/MQTT credentials.
+
+**Physical access — tamper evidence.** Optional enclosure tamper-switch
+inputs (`tamper_gpio`, default disabled) on Raqib, Markaz and Harris:
+assertions travel inside authenticated frames, are serial-logged, appear in
+the Markaz snapshot (`tamper_raqib`/`tamper_markaz`), and make Harris show
+`TAMPER WARNING`. With the link lost past its TTL the sign shows
+`WARNING LINK LOST` — never a forged all-clear.
+
+The teammate's PSK and private-key file are NOT included. Raqib has no MQTT
+credentials. Markaz generates its own local headers (including link keys)
+from private settings on your computer. Do not commit generated headers,
+private settings, broker private keys, signing keys or backup files; the
+supplied ignore rules cover them.
+
+Main firmware: raqib/src/main.cpp and markaz/firmware/src/main.cpp. Secure
+frame format: `secure_frame.h` (identical in both firmware projects).
+Shared setup: configure_link.py. Firmware signing: security/sign_firmware.py.
+Sensor, packet and security tests: tests/ and markaz/tests/.
+Review: REVIEW.md. Validation results: VALIDATION.md and reports/.

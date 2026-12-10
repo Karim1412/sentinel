@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 import subprocess
 import sys
-from configure import ROOT,load,render
+from configure import ROOT,load,render,render_haris
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--port',required=True)
@@ -11,6 +11,9 @@ def main():
     a=p.parse_args();c,private=load()
     header=ROOT/'firmware/include/local_config.h'
     if not header.exists() or header.read_text()!=render(c,private):raise ValueError('Regenerate the configuration before uploading.')
+    if a.role.startswith('haris'):
+        haris_header=ROOT/'firmware/include/haris_local_config.h'
+        if not haris_header.exists() or haris_header.read_text()!=render_haris(c,private):raise ValueError('Regenerate the Harris configuration before uploading.')
     if a.role.startswith('haris') and (c['test_mode'] or not c['radio_confirmed']):raise ValueError('Harris requires confirmed live radio settings.')
     from serial.tools import list_ports
     devices={d.device.lower():d for d in list_ports.comports()}

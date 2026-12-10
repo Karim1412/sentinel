@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include "engine.h"
 #include "json_guard.h"
+#include "secure_frame.h"
 
 namespace oued {
 inline bool number(JsonVariantConst v, double &out) {
@@ -78,5 +79,48 @@ class SourceGuard {
     }
     previous=s; have=true; return true;
   }
+};
+
+// Authenticated Raqib->Markaz pipeline (slide 09): verify GCM tag, then
+// epoch/counter anti-replay, then sample expiry and plausibility. Only then
+// is a Sample produced for the warning engine. The u32 sender sample clock
+// is unwrapped against the previous frame of the same boot epoch.
+class TelemetryReceiver {
+  oued_sec::ReplayGuard guard;
+  uint32_t lastRawMs=0; uint64_t lastUnwrappedMs=0; bool haveRaw=false;
+ public:
+  void restore(uint32_t persistedEpoch,uint32_t checkpointCounter){guard.restore(persistedEpoch,checkpointCounter);}
+  oued_sec::Reject accept(const uint8_t *frame,size_t length,const uint8_t key[oued_sec::KEY_SIZE],
+                          uint32_t staleMs,Sample &s,bool &reset,bool &epochAdvanced,bool &checkpointDue,
+                          oued_sec::Header &header) {
+    reset=false; epochAdvanced=false; checkpointDue=false;
+    uint8_t plain[oued_sec::TELEMETRY_PAYLOAD];
+    size_t plainLen=0; oued_sec::Reject reject=oued_sec::Reject::None;
+    if(!oued_sec::open(key,frame,length,plain,sizeof(plain),plainLen,header,reject)) return reject;
+    if(header.node!=oued_sec::NODE_RAQIB||header.type!=oued_sec::MSG_TELEMETRY)
+      return oued_sec::Reject::BadTypeOrNode;
+    reject=guard.check(header,epochAdvanced,checkpointDue);
+    if(reject!=oued_sec::Reject::None) return reject;
+    oued_sec::Telemetry t;
+    if(!oued_sec::unpackTelemetry(plain,t)) return oued_sec::Reject::Implausible;
+    if(t.ageMs>staleMs) return oued_sec::Reject::Expired;
+    if(epochAdvanced){reset=true;haveRaw=false;}
+    uint64_t unwrapped;
+    if(!haveRaw){unwrapped=t.sampleMs;haveRaw=true;}
+    else unwrapped=lastUnwrappedMs+uint64_t(int64_t(int32_t(t.sampleMs-lastRawMs)));
+    lastRawMs=t.sampleMs; lastUnwrappedMs=unwrapped;
+    s=Sample();
+    s.humidity=t.humidityValid?t.humidity:NAN;
+    s.raindrop=t.raindropValid?t.raindrop:NAN;
+    s.water=t.waterValid?t.water:NAN;
+    s.sound=t.soundValid?t.sound:NAN;
+    s.sourceMs=unwrapped; s.timed=true; s.sequenced=true;
+    s.ageMs=t.ageMs; s.seq=header.counter;
+    s.tamper=(t.flags&oued_sec::TELEMETRY_FLAG_TAMPER)!=0;
+    snprintf(s.boot,sizeof(s.boot),"epoch-%lu",(unsigned long)header.epoch);
+    return oued_sec::Reject::None;
+  }
+  uint32_t epoch() const { return guard.epoch(); }
+  uint32_t counter() const { return guard.counter(); }
 };
 }

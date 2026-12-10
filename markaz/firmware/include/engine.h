@@ -23,6 +23,7 @@ inline bool policyReady(const Settings &s) {
 struct Sample {
   double humidity=NAN, raindrop=NAN, water=NAN, sound=NAN;
   uint64_t sourceMs=0; uint32_t ageMs=0, seq=0; bool sequenced=false, timed=false;
+  bool tamper=false; // authenticated enclosure-tamper flag from the sender frame
   char boot[17]={0};
 };
 struct Water {

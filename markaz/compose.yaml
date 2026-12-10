@@ -2,10 +2,11 @@ services:
   broker:
     image: eclipse-mosquitto:2.0.22
     ports:
-      - "1883:1883"
+      - "8883:8883"
     volumes:
       - ./broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-      - broker_data:/mosquitto/data
+      - ./broker/acl.conf:/mosquitto/config/acl.conf:ro
+      - ./broker/certs:/mosquitto/certs:ro
+      - ./broker/passwords:/mosquitto/data/passwords:ro
     restart: unless-stopped
-volumes:
-  broker_data:
+volumes: {}

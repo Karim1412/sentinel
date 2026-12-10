@@ -17,3 +17,10 @@ config/link.json
 *.zip
 KEYS*
 *_PRIVATE_*
+# Cybersecurity: signing keys, broker private keys/certs, generated passwords
+security/*.pem
+security/*.signed.bin
+security/SHA256SUMS.txt
+**/broker/certs/
+markaz/broker/passwords
+**/include/haris_local_config.h

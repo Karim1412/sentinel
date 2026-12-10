@@ -31,7 +31,7 @@ constexpr bool TEST_MODE=false;
 constexpr bool HARIS_ENABLED=false;
 constexpr bool CRC=true;
 constexpr bool INVERT_IQ=false;
-constexpr bool ALLOW_LEGACY=true;
+constexpr bool ALLOW_SERIAL_TEST_JSON=false;
 constexpr float FREQUENCY=868;
 constexpr float BANDWIDTH=125;
 constexpr float AIRTIME_PERCENT=1.0;
@@ -53,5 +53,15 @@ constexpr char HUMIDITY_UNIT[]="unknown";
 constexpr char RAIN_UNIT[]="unknown";
 constexpr char WATER_UNIT[]="unknown";
 constexpr char SOUND_UNIT[]="unknown";
-constexpr uint8_t HARIS_KEY[32]={17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17};
+// Cybersecurity: pairwise AES-128 keys. configure.py generates random nonzero
+// keys into local_config.h; the all-zero example keys refuse to transmit.
+// Harris builds use haris_local_config.h (LINK_KEY_WITH_HARRIS only, no
+// Wi-Fi/MQTT credentials). TAMPER_GPIO=-1 disables the enclosure tamper input.
+constexpr uint16_t NODE_ID = 0x0002; // oued_sec::NODE_MARKAZ
+constexpr int TAMPER_GPIO = -1;
+constexpr bool ALLOW_SERIAL_TEST_JSON=false;
+constexpr bool MQTT_TLS=false;
+constexpr char MQTT_CA_PEM[]="";
+constexpr uint8_t LINK_KEY_WITH_RAQIB[16]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+constexpr uint8_t LINK_KEY_WITH_HARRIS[16]={0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
 }

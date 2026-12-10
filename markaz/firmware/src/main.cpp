@@ -4,23 +4,36 @@
 #include <ArduinoJson.h>
 #include <esp_timer.h>
 #include <esp_system.h>
+#include <Preferences.h> // boot-epoch persistence (Raqib/Harris/Markaz roles)
 #include "engine.h"
 #include "input.h"
 #include "haris_protocol.h"
 #include "snapshot.h"
 #include "radio_events.h"
+#include "secure_frame.h"
 #ifdef ROLE_HARIS
 #include "haris_oled.h"
 #endif
-#if __has_include("local_config.h")
+// Harris images carry only their pairwise link key + radio profile
+// (haris_local_config.h) -- never Wi-Fi/MQTT credentials.
+#if defined(ROLE_HARIS) || defined(ROLE_HARIS_TEST)
+#if __has_include("haris_local_config.h")
+#include "haris_local_config.h"
+#else
+#include "config.example.h"
+#endif
+#elif __has_include("local_config.h")
 #include "local_config.h"
 #else
 #include "config.example.h"
 #endif
 #ifdef ROLE_MARKAZ
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <PubSubClient.h>
-#include <Preferences.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #endif
 
 // Heltec WiFi LoRa32 V3 internal SX1262. No external sensor/relay GPIO is driven.
@@ -45,14 +58,27 @@ void receiveMode(){
     radioReady=false;Serial.printf("RADIO RX START FAILED code=%d\n",radioDiag.rxStartCode);
   }
 }
-const char *frameKind(const char *frame,size_t n){
-  StaticJsonDocument<1024>d;
-  if(!oued::flatJson(frame,n)||deserializeJson(d,frame,n))return "invalid_json";
-  if(d["t"]=="hello")return "hello";
-  if(d["t"]=="ack")return "ack";
-  if(d["t"]=="alert")return "alert";
-  if(d.containsKey("humidity")&&d.containsKey("water_level"))return "telemetry";
-  return "other";
+bool keyProvisioned(const uint8_t *key,size_t n){
+  uint8_t folded=0;for(size_t i=0;i<n;i++)folded|=key[i];return folded!=0;
+}
+// Diagnostic kind from the cleartext type byte only (untrusted until the
+// GCM tag verifies). Plaintext JSON on LoRa is reported, never accepted.
+const char *frameKind(const uint8_t *frame,size_t n){
+  if(!frame||!n)return "empty";
+  if(frame[0]=='{')return "legacy_json_rejected";
+  if(n>=3){
+    switch(frame[2]){
+      case oued_sec::MSG_TELEMETRY:return "telemetry";
+      case oued_sec::MSG_ALERT:return "alert";
+      case oued_sec::MSG_HELLO:return "hello";
+      case oued_sec::MSG_ACK:return "ack";
+      default:return "unknown_type";
+    }
+  }
+  return "too_short";
+}
+void secReject(uint16_t node,uint8_t type,oued_sec::Reject reason){
+  Serial.printf("[SEC] REJECT node=0x%04x type=%u reason=%s\n",node,type,oued_sec::rejectName(reason));
 }
 void printDiagnostic(){
   auto now=nowMs();if(now<nextDiagnostic)return;nextDiagnostic=now+15000;
@@ -61,7 +87,7 @@ void printDiagnostic(){
     (unsigned long)radioDiag.polled,(unsigned long)radioDiag.tx,(unsigned long)radioDiag.txErrors,
     (unsigned long)radioDiag.helloRx,(unsigned long)radioDiag.helloOk,(unsigned long)radioDiag.helloTx,radioDiag.lastHello);
 }
-bool sendRadio(const char *frame,size_t n){
+bool sendRadio(const uint8_t *frame,size_t n){
   auto now=nowMs();if(!radioReady||now<nextTx||n>255)return false;
   uint64_t airMs=(radio.getTimeOnAir(n)+999)/1000;
   // Engineering airtime cap, not certification of a frequency or deployment.
@@ -95,72 +121,130 @@ void setupRadio(){
 #ifdef ROLE_MARKAZ
 oued::Settings settings=config::settings();
 oued::Engine brain(settings);
-oued::SourceGuard sourceGuard;
+oued::SourceGuard serialSourceGuard; // USB serial TEST-mode fixtures only
+oued::TelemetryReceiver telemetryRx;
+oued_sec::ReplayGuard harisRxGuard;
 oued::LinkInfo linkInfo;
 oued::HarisInfo harisInfo;
 Preferences preferences;
 uint8_t savedStatus=0;
-uint32_t commandSequence=0;
-char harisNonce[17]={0},sentNonce[17]={0};uint64_t harisHelloAt=0;
+uint32_t commandSequence=0, markazEpoch=0, sentAlertEpoch=0;
+uint32_t harisChallenge=0;uint64_t harisHelloAt=0;
 uint64_t nextStatusTx=0,lastSnapshotAt=0;
 bool statusSent=false,lastSentFresh=false,lastSentHeld=false;
 oued::Status lastSentStatus=oued::UNKNOWN;
+bool markazTamper(){
+  return config::TAMPER_GPIO>=0&&digitalRead(config::TAMPER_GPIO)==HIGH;
+}
+void persistPeerEpoch(const char *epochKey,const char *ckptKey,bool advanced,bool due,
+                      uint32_t epoch,uint32_t counter){
+  if(config::TEST_MODE)return;
+  if(advanced)preferences.putULong(epochKey,epoch);
+  if(due)preferences.putULong(ckptKey,counter);
+}
 SemaphoreHandle_t snapshotLock;
 char sharedSnapshot[6144]={0};
 size_t sharedSnapshotLength=0;
 static StaticJsonDocument<6144> reportDoc;
+Adafruit_SSD1306 markazDisplay(128,64,&Wire,21);
+bool markazOledReady=false;uint64_t nextMarkazOledInit=0,nextMarkazScreen=0;
 
-void acceptTelemetry(const char *frame,size_t n){
-  oued::Sample s;const char *error=nullptr;bool reset=false;
-  if(!oued::parseSample(frame,n,settings,s,error)){++linkInfo.rejected;linkInfo.error=error;return;}
-  if(!sourceGuard.accept(s,config::ALLOW_LEGACY,reset)){++linkInfo.rejected;linkInfo.error="duplicate_or_disallowed_source";return;}
+// Radio path: AES-128-GCM verify -> anti-replay -> expiry/plausibility.
+// A rejected frame never touches the engine, so forged or replayed frames
+// cannot change the displayed status or the barrier decision.
+void acceptSecureTelemetry(const uint8_t *frame,size_t n){
+  oued::Sample s;bool reset=false,advanced=false,due=false;
+  oued_sec::Header header;
+  auto reject=telemetryRx.accept(frame,n,config::LINK_KEY_WITH_RAQIB,settings.staleMs,
+                                  s,reset,advanced,due,header);
+  if(reject!=oued_sec::Reject::None){
+    ++linkInfo.rejected;linkInfo.error=oued_sec::rejectName(reject);
+    secReject(header.node,header.type,reject);
+    return;
+  }
+  persistPeerEpoch("rm_epoch","rm_ckpt",advanced,due,header.epoch,header.counter);
   brain.ingest(s,nowMs(),reset);++linkInfo.accepted;linkInfo.error="none";
   auto w=brain.water(nowMs());auto a=brain.evaluate(nowMs());
-  Serial.printf("RAQIB received #%lu | water=%s | status=%s\n",(unsigned long)linkInfo.accepted,w.status,oued::name(a.effective));
+  Serial.printf("RAQIB received #%lu | water=%s | status=%s%s\n",(unsigned long)linkInfo.accepted,w.status,oued::name(a.effective),s.tamper?" | TAMPER":"");
 }
-void handleRadio(const char *frame,size_t n){
-  char nonce[17];
-  if(!strcmp(frameKind(frame,n),"hello")){
-    ++radioDiag.helloRx;const char *reason="disabled";
-    if(config::HARIS_ENABLED&&haris::decodeHello(frame,n,config::HARIS_KEY,nonce,&reason)){
-      if(strcmp(nonce,harisNonce)){strcpy(harisNonce,nonce);nextStatusTx=0;}
+// USB serial fixture path (TEST_MODE only, radio disabled): physical USB
+// access is the trust boundary here; never reachable from the radio link.
+void acceptSerialTest(const char *frame,size_t n){
+  oued::Sample s;const char *error=nullptr;bool reset=false;
+  if(!oued::parseSample(frame,n,settings,s,error)){++linkInfo.rejected;linkInfo.error=error;return;}
+  if(!serialSourceGuard.accept(s,true,reset)){++linkInfo.rejected;linkInfo.error="duplicate_or_disallowed_source";return;}
+  brain.ingest(s,nowMs(),reset);++linkInfo.accepted;linkInfo.error="none";
+}
+void handleRadio(const uint8_t *frame,size_t n){
+  const uint8_t type=n>=3?frame[2]:0;
+  if(type==oued_sec::MSG_HELLO){
+    ++radioDiag.helloRx;
+    uint32_t challenge=0;bool advanced=false,due=false;
+    oued_sec::ReplayGuard &guard=harisRxGuard;
+    auto reject=config::HARIS_ENABLED
+      ? haris::decodeHello(frame,n,config::LINK_KEY_WITH_HARRIS,guard,challenge,&advanced,&due)
+      : oued_sec::Reject::Implausible;
+    if(reject==oued_sec::Reject::None&&challenge){
+      const uint16_t node=oued_sec::get16le(frame);
+      persistPeerEpoch("mh_epoch","mh_ckpt",advanced,due,oued_sec::get32le(frame+3),oued_sec::get32le(frame+7));
+      (void)node;
+      if(challenge!=harisChallenge){harisChallenge=challenge;nextStatusTx=0;}
       harisHelloAt=nowMs();++radioDiag.helloOk;radioDiag.lastHello="accepted";
       Serial.println("HARIS HELLO accepted; preparing status");
     }else{
-      ++radioDiag.helloRejected;radioDiag.lastHello=reason;
-      Serial.printf("HARIS HELLO REJECTED reason=%s\n",reason);
+      if(reject==oued_sec::Reject::None)reject=oued_sec::Reject::Implausible;
+      ++radioDiag.helloRejected;radioDiag.lastHello=oued_sec::rejectName(reject);
+      Serial.printf("HARIS HELLO REJECTED reason=%s\n",oued_sec::rejectName(reject));
     }
     return;
   }
-  haris::Ack ack;
-  if(haris::decodeAck(frame,n,config::HARIS_KEY,ack)){
-    if(config::HARIS_ENABLED && ack.boot==bootId && ack.seq==harisInfo.sentSeq &&
-       harisInfo.sentSeq && !strcmp(ack.nonce,sentNonce) && nowMs()-harisInfo.sentAt<=180000){
-      harisInfo.acked=true;harisInfo.ackedSeq=ack.seq;harisInfo.ackedAt=nowMs();
-      harisInfo.displayed=ack.displayed;harisInfo.played=ack.played;
-      Serial.printf("HARIS receipt ACK %lu, display=%d voice=%d\n",(unsigned long)ack.seq,ack.displayed,ack.played);
+  if(type==oued_sec::MSG_ACK){
+    haris::Ack ack;bool advanced=false,due=false;
+    auto reject=haris::decodeAck(frame,n,config::LINK_KEY_WITH_HARRIS,harisRxGuard,ack,&advanced,&due);
+    if(reject==oued_sec::Reject::None){
+      persistPeerEpoch("mh_epoch","mh_ckpt",advanced,due,oued_sec::get32le(frame+3),oued_sec::get32le(frame+7));
+      if(config::HARIS_ENABLED&&ack.ackedEpoch==sentAlertEpoch&&ack.ackedCounter==harisInfo.sentSeq&&
+         harisInfo.sentSeq&&nowMs()-harisInfo.sentAt<=180000){
+        harisInfo.acked=true;harisInfo.ackedSeq=ack.ackedCounter;harisInfo.ackedAt=nowMs();
+        harisInfo.displayed=ack.displayed;harisInfo.played=ack.played;
+        Serial.printf("HARIS receipt ACK %lu, display=%d voice=%d\n",(unsigned long)ack.ackedCounter,ack.displayed,ack.played);
+      }
+    }else if(config::HARIS_ENABLED){
+      secReject(oued_sec::get16le(frame),type,reject);
     }
     return;
   }
-  linkInfo.rssi=radio.getRSSI();linkInfo.snr=radio.getSNR();acceptTelemetry(frame,n);
+  if(type==oued_sec::MSG_TELEMETRY){
+    linkInfo.rssi=radio.getRSSI();linkInfo.snr=radio.getSNR();acceptSecureTelemetry(frame,n);
+    return;
+  }
+  ++linkInfo.rejected;linkInfo.error="unknown_or_legacy_frame_type";
+  Serial.printf("[SEC] REJECT untrusted frame kind=%s bytes=%u\n",frameKind(frame,n),unsigned(n));
 }
 void sendHaris(){
-  if(!config::HARIS_ENABLED||config::TEST_MODE||!radioReady||!harisNonce[0]||nowMs()-harisHelloAt>180000)return;
+  if(!config::HARIS_ENABLED||config::TEST_MODE||!radioReady||!harisChallenge||!markazEpoch||nowMs()-harisHelloAt>180000)return;
+  if(!keyProvisioned(config::LINK_KEY_WITH_HARRIS,sizeof(config::LINK_KEY_WITH_HARRIS))){Serial.println("[SEC] Harris link key not provisioned; alert refused");return;}
   auto now=nowMs();auto a=brain.evaluate(now);auto w=brain.water(now);
+  bool tamper=markazTamper();
   bool changed=!statusSent||lastSentStatus!=a.effective||lastSentFresh!=a.fresh||lastSentHeld!=a.held;
-  if((!changed&&now<nextStatusTx)||now<nextTx||now-lastRadioRx<250||radioInterrupt)return;
-  haris::Message m;m.boot=bootId;m.seq=++commandSequence;m.status=a.effective;m.fresh=a.fresh;m.held=a.held;strcpy(m.nonce,harisNonce);
+  if((!changed&&now<nextStatusTx&&!tamper)||now<nextTx||now-lastRadioRx<250||radioInterrupt)return;
+  if(++commandSequence==0){ // counter wrapped: bump persisted epoch, never reuse a nonce
+    ++markazEpoch;preferences.putULong("sec_epoch",markazEpoch);commandSequence=1;
+  }
+  haris::Message m;m.epoch=markazEpoch;m.counter=commandSequence;m.status=a.effective;
+  m.fresh=a.fresh;m.held=a.held;m.tamper=tamper;m.challenge=harisChallenge;
   m.levelMm=oued::finite(w.level)?lround(w.level*10):-1;m.etaSec=oued::finite(w.eta)?lround(w.eta*60):-1;
   // A remote fresh indication expires no later than the Raqib data itself.
-  m.ttl=a.fresh?std::max(uint64_t(1),uint64_t(settings.staleMs)-brain.age(now)):settings.staleMs;
-  char frame[256];size_t n=haris::encode(m,config::HARIS_KEY,frame,sizeof(frame));
+  m.ttlMs=a.fresh?std::max(uint64_t(1),uint64_t(settings.staleMs)-brain.age(now)):settings.staleMs;
+  uint8_t frame[oued_sec::frameSizeFor(oued_sec::MSG_ALERT)];
+  size_t n=haris::encodeAlert(m,config::LINK_KEY_WITH_HARRIS,frame,sizeof(frame));
   bool sent=n&&sendRadio(frame,n);harisInfo.nextTx=nextTx;
   if(!sent){++harisInfo.errors;nextStatusTx=now+5000;return;}
   statusSent=true;lastSentStatus=a.effective;lastSentFresh=a.fresh;lastSentHeld=a.held;
-  harisInfo.sentSeq=m.seq;harisInfo.sentAt=now;harisInfo.sentStatus=a.effective;strcpy(sentNonce,m.nonce);
+  harisInfo.sentSeq=m.counter;sentAlertEpoch=m.epoch;harisInfo.sentAt=now;harisInfo.sentStatus=a.effective;
   harisInfo.acked=false;harisInfo.displayed=false;harisInfo.played=false;
   nextStatusTx=now+config::HARIS_HEARTBEAT_MS+(esp_random()%500);
-  Serial.printf("HARIS sent status=%s seq=%lu; receipt pending\n",oued::name(a.effective),(unsigned long)m.seq);
+  Serial.printf("HARIS sent status=%s seq=%lu; receipt pending\n",oued::name(a.effective),(unsigned long)m.counter);
 }
 void updateSnapshot(){
   auto now=nowMs();if(now-lastSnapshotAt<250)return;lastSnapshotAt=now;
@@ -168,10 +252,10 @@ void updateSnapshot(){
   if(!config::TEST_MODE && alert.effective!=savedStatus && alert.effective!=oued::UNKNOWN){
     savedStatus=alert.effective;preferences.putUChar("last_status",savedStatus);
   }
-  linkInfo.radioReady=radioReady;harisInfo.nextTx=nextTx;harisInfo.peerReady=harisNonce[0]&&now-harisHelloAt<=180000;
+  linkInfo.radioReady=radioReady;linkInfo.tamperMarkaz=markazTamper();harisInfo.nextTx=nextTx;harisInfo.peerReady=harisChallenge!=0&&now-harisHelloAt<=180000;
   oued::snapshot(reportDoc,brain,now,settings,linkInfo,harisInfo,config::CONFIG_ID,bootId,config::TEST_MODE,
     config::HUMIDITY_UNIT,config::RAIN_UNIT,config::WATER_UNIT,config::SOUND_UNIT);
-  auto diag=reportDoc.createNestedObject("radio_diagnostics");diag["revision"]="3.1.4";
+  auto diag=reportDoc.createNestedObject("radio_diagnostics");diag["revision"]="3.2.0";
   diag["frequency_mhz"]=config::FREQUENCY;diag["key_id"]=radioDiag.keyId;
   diag["rx_packets"]=radioDiag.rx;diag["rx_errors"]=radioDiag.rxErrors;diag["dio_edges"]=uint32_t(radioEdges);
   diag["polled_packets"]=radioDiag.polled;diag["tx_packets"]=radioDiag.tx;diag["tx_errors"]=radioDiag.txErrors;
@@ -183,8 +267,15 @@ void updateSnapshot(){
 }
 
 // Wi-Fi/MQTT blocking reconnects run on a separate task. Radio + alert computation continue.
+// MQTT runs over TLS (WiFiClientSecure + broker CA) whenever MQTT_TLS is
+// configured; with TLS on and no CA provisioned the task refuses to fall
+// back to plaintext. Plaintext remains available only as an explicit,
+// serial-logged lab setting (MQTT_TLS=false at configure time).
 WiFiClient tcp;
-PubSubClient mqtt(tcp);
+WiFiClientSecure secureTcp;
+PubSubClient mqttPlain(tcp);
+PubSubClient mqttSecure(secureTcp);
+PubSubClient *mqtt=&mqttPlain;
 static StaticJsonDocument<6144> networkDoc;
 static char networkBuffer[6144];
 String requestTopic,stateTopic,presenceTopic;
@@ -206,26 +297,37 @@ void mqttMessage(char *topic,uint8_t *payload,unsigned n){
   if(now<computed||now-computed>2000)return; // Do not relabel a stalled computation as a fresh report.
   networkDoc["request_id"]=requestId;networkDoc["report_seq"]=++reportSequence;networkDoc["uptime_ms"]=now;
   if(networkDoc.overflowed()||measureJson(networkDoc)>=sizeof(networkBuffer))return;
-  length=serializeJson(networkDoc,networkBuffer,sizeof(networkBuffer));mqtt.publish(stateTopic.c_str(),(const uint8_t*)networkBuffer,length,false);
+  length=serializeJson(networkDoc,networkBuffer,sizeof(networkBuffer));mqtt->publish(stateTopic.c_str(),(const uint8_t*)networkBuffer,length,false);
 }
 void networkTask(void*){
   requestTopic=String(config::TOPIC_PREFIX)+"/request";stateTopic=String(config::TOPIC_PREFIX)+"/state";presenceTopic=String(config::TOPIC_PREFIX)+"/presence";
   WiFi.mode(WIFI_STA);WiFi.setSleep(false);tcp.setTimeout(1);
-  mqtt.setServer(config::MQTT_HOST,config::MQTT_PORT);mqtt.setBufferSize(7168);mqtt.setSocketTimeout(1);mqtt.setKeepAlive(15);mqtt.setCallback(mqttMessage);
+  if(config::MQTT_TLS){
+    if(!config::MQTT_CA_PEM[0]){
+      Serial.println("[SEC] MQTT over TLS requested but no broker CA configured; refusing plaintext MQTT");
+      for(;;)vTaskDelay(pdMS_TO_TICKS(1000)); // fail closed; radio/dashboard-local paths continue
+    }
+    secureTcp.setCACert(config::MQTT_CA_PEM);
+    mqtt=&mqttSecure;
+    Serial.println("[SEC] MQTT over TLS (broker CA verification on)");
+  }else{
+    Serial.println("[SEC] WARNING: MQTT plaintext enabled (lab only; set mqtt_tls for production)");
+  }
+  mqtt->setServer(config::MQTT_HOST,config::MQTT_PORT);mqtt->setBufferSize(7168);mqtt->setSocketTimeout(1);mqtt->setKeepAlive(15);mqtt->setCallback(mqttMessage);
   uint64_t nextWifi=0,nextMqtt=0;
   for(;;){
     auto now=nowMs();
     if(WiFi.status()!=WL_CONNECTED){
       if(now>=nextWifi){nextWifi=now+15000;WiFi.begin(config::WIFI_SSID,config::WIFI_PASSWORD);Serial.println("Wi-Fi connecting...");}
-    }else if(!mqtt.connected()){
+    }else if(!mqtt->connected()){
       if(now>=nextMqtt){
         nextMqtt=now+5000;char client[40];snprintf(client,sizeof(client),"oued_markaz_%08lx",(unsigned long)bootId);
-        if(mqtt.connect(client,config::MQTT_USER,config::MQTT_PASSWORD,presenceTopic.c_str(),0,true,"offline")){
-          mqtt.subscribe(requestTopic.c_str(),0);mqtt.publish(presenceTopic.c_str(),"online",true);
+        if(mqtt->connect(client,config::MQTT_USER,config::MQTT_PASSWORD,presenceTopic.c_str(),0,true,"offline")){
+          mqtt->subscribe(requestTopic.c_str(),0);mqtt->publish(presenceTopic.c_str(),"online",true);
           Serial.printf("MQTT connected; Markaz IP %s\n",WiFi.localIP().toString().c_str());
-        }else Serial.printf("MQTT failed state=%d\n",mqtt.state());
+        }else Serial.printf("MQTT failed state=%d\n",mqtt->state());
       }
-    }else mqtt.loop();
+    }else mqtt->loop();
     vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
@@ -236,11 +338,38 @@ void serialTest(){
   for(unsigned i=0;i<128&&Serial.available();i++){
     char c=Serial.read();if(c=='\r')continue;
     if(c=='\n'){
-      if(!overflow&&used>5&&!strncmp(line,"TEST ",5))acceptTelemetry(line+5,used-5);
+      if(!overflow&&used>5&&!strncmp(line,"TEST ",5))acceptSerialTest(line+5,used-5);
       else Serial.println("Use TEST followed by one JSON object (max 255 bytes)");
       used=0;overflow=false;
     }else if(used<sizeof(line)-1)line[used++]=c;else overflow=true;
   }
+}
+void drawMarkazScreen(){
+  auto now=nowMs();if(now<nextMarkazScreen)return;nextMarkazScreen=now+1000;
+  if(!markazOledReady){
+    if(now<nextMarkazOledInit)return;nextMarkazOledInit=now+5000;
+    pinMode(36,OUTPUT);digitalWrite(36,LOW);delay(100);
+    Wire.begin(17,18);Wire.setTimeOut(50);Wire.setClock(400000);
+    markazOledReady=markazDisplay.begin(SSD1306_SWITCHCAPVCC,0x3C,true,false);
+    Serial.printf("[OLED] Markaz display %s\n",markazOledReady?"ready":"init FAILED (check OLED wiring/power)");
+    if(!markazOledReady)return;
+    markazDisplay.setTextWrap(false);
+  }
+  auto w=brain.water(now);auto a=brain.evaluate(now);auto sample=brain.sample();
+  markazDisplay.clearDisplay();markazDisplay.setTextColor(SSD1306_WHITE);
+  markazDisplay.setTextSize(1);markazDisplay.setCursor(0,0);
+  markazDisplay.printf("MARKAZ %s\n",mqtt->connected()?"MQTT":"NO-MQTT");
+  markazDisplay.setTextSize(2);
+  if(brain.received()&&oued::finite(sample.water))markazDisplay.printf("%.1f\n",sample.water);
+  else markazDisplay.print("--\n");
+  markazDisplay.setTextSize(1);
+  markazDisplay.print("ULTRASONIC cm\n");
+  if(oued::finite(w.level))markazDisplay.printf("LEVEL %.1f\n",w.level);
+  else markazDisplay.printf("LEVEL %s\n",w.status);
+  markazDisplay.printf("STAT %s%s\n",oued::name(a.effective),a.held?" HELD":"");
+  if(a.fresh&&a.effective==oued::OVERFLOW)markazDisplay.print("BARRIER DOWN\n");
+  else markazDisplay.printf("RX %lu\n",(unsigned long)linkInfo.accepted);
+  markazDisplay.display();
 }
 #endif
 
@@ -249,27 +378,45 @@ haris::Message lastAlert;
 haris::Ack waitingAck;
 bool haveAlert=false,ackPending=false,expiredPrinted=false;
 uint64_t alertAt=0;
-char currentNonce[17]={0};uint64_t helloAt=0,nextHello=0;
-uint32_t retiredBoots[8]={0};unsigned retiredSlot=0;
+uint32_t currentChallenge=0,harrisEpoch=0,harrisFrameCounter=0;
+uint64_t helloAt=0,nextHello=0;
+oued_sec::ReplayGuard markazRxGuard;
+bool harrisTamper(){
+  return config::TAMPER_GPIO>=0&&digitalRead(config::TAMPER_GPIO)==HIGH;
+}
+uint32_t nextHarisCounter(){
+  if(++harrisFrameCounter==0){ // wrapped: bump persisted epoch, never reuse a nonce
+    Preferences prefs;
+    if(prefs.begin("oued_sec",false)){
+      harrisEpoch=prefs.getULong("epoch",0);
+      if(harrisEpoch==UINT32_MAX)harrisEpoch=0;
+      else{prefs.putULong("epoch",++harrisEpoch);}
+      prefs.end();
+    }
+    harrisFrameCounter=harrisEpoch?1:0;
+  }
+  return harrisFrameCounter;
+}
 #ifdef ROLE_HARIS
 haris::Oled harrisOled;
 uint64_t nextScreenAt=0;
 bool drawHarrisScreen(){
   auto now=nowMs();nextScreenAt=now+1000;
-  auto view=haris::screenView(haveAlert,lastAlert,alertAt,now,radioReady);
+  auto view=haris::screenView(haveAlert,lastAlert,alertAt,now,radioReady,harrisTamper());
   return harrisOled.render(view,now);
 }
 #endif
-void handleRadio(const char *frame,size_t n){
-  if(strcmp(frameKind(frame,n),"alert"))return;
-  haris::Message m;
-  if(!haris::decode(frame,n,config::HARIS_KEY,m)){Serial.println("HARRIS ALERT rejected: invalid frame or authentication");return;}
-  if(m.demo||!currentNonce[0]||strcmp(m.nonce,currentNonce)||nowMs()-helloAt>180000){
-    Serial.println("HARRIS ALERT rejected: demo, expired or mismatched challenge");return;
+void handleRadio(const uint8_t *frame,size_t n){
+  if(n<3||frame[2]!=oued_sec::MSG_ALERT){
+    Serial.printf("[SEC] HARRIS ignored non-alert frame kind=%s\n",frameKind(frame,n));return;
   }
-  if(haveAlert){
-    if(m.boot==lastAlert.boot&&m.seq<=lastAlert.seq)return;
-    if(m.boot!=lastAlert.boot){for(auto b:retiredBoots)if(b==m.boot)return;retiredBoots[retiredSlot++%8]=lastAlert.boot;}
+  haris::Message m;
+  auto reject=haris::decodeAlert(frame,n,config::LINK_KEY_WITH_HARRIS,markazRxGuard,m);
+  if(reject!=oued_sec::Reject::None){
+    Serial.printf("[SEC] HARRIS ALERT rejected reason=%s\n",oued_sec::rejectName(reject));return;
+  }
+  if(m.demo||!currentChallenge||m.challenge!=currentChallenge||nowMs()-helloAt>180000){
+    Serial.println("[SEC] HARRIS ALERT rejected: demo, expired or mismatched challenge");return;
   }
   lastAlert=m;haveAlert=true;alertAt=nowMs();expiredPrinted=false;
   // Display and receipt only; no camera/speaker/relay actions are driven.
@@ -277,9 +424,9 @@ void handleRadio(const char *frame,size_t n){
   if(m.fresh&&m.levelMm>=0)Serial.printf("%.1f",m.levelMm/10.0);else Serial.print("unavailable");
   Serial.print(" | eta_minutes=");
   if(m.fresh&&m.etaSec>=0)Serial.printf("%.2f",m.etaSec/60.0);else Serial.print("unavailable");
-  Serial.printf(" | voice_id=%s | fresh=%d | held=%d | ttl=%lu ms\n",
-    oued::voice(m.status,m.fresh),m.fresh,m.held,(unsigned long)m.ttl);
-  waitingAck={m.boot,m.seq,false,false};strcpy(waitingAck.nonce,m.nonce);ackPending=true;
+  Serial.printf(" | voice_id=%s | fresh=%d | held=%d | tamper=%d | ttl=%lu ms\n",
+    oued::voice(m.status,m.fresh),m.fresh,m.held,m.tamper,(unsigned long)m.ttlMs);
+  waitingAck={m.epoch,m.counter,false,false};ackPending=true;
 #ifdef ROLE_HARIS
   waitingAck.displayed=drawHarrisScreen();
   Serial.printf("HARRIS OLED frame accepted=%d\n",waitingAck.displayed);
@@ -288,23 +435,25 @@ void handleRadio(const char *frame,size_t n){
 void harisTestLoop(){
   auto now=nowMs();
   if(ackPending&&now>=nextTx&&!radioInterrupt&&now-lastRadioRx>250){
-    char frame[256];auto n=haris::encodeAck(waitingAck,config::HARIS_KEY,frame,sizeof(frame));
-    if(n&&sendRadio(frame,n)){
+    uint8_t frame[oued_sec::frameSizeFor(oued_sec::MSG_ACK)];
+    auto n=haris::encodeAck(waitingAck,config::LINK_KEY_WITH_HARRIS,harrisEpoch,nextHarisCounter(),frame,sizeof(frame));
+    if(n&&harrisEpoch&&sendRadio(frame,n)){
       ackPending=false;
       Serial.printf("HARIS receipt sent | seq=%lu | displayed=%d | played=0\n",
-        (unsigned long)waitingAck.seq,waitingAck.displayed);
+        (unsigned long)waitingAck.ackedCounter,waitingAck.displayed);
     }
   }
   if(!ackPending&&now>=nextHello&&now>=nextTx&&!radioInterrupt){
-    uint64_t random;esp_fill_random(&random,sizeof(random));char nonce[17];snprintf(nonce,sizeof(nonce),"%016llx",(unsigned long long)random);
-    char frame[256];auto n=haris::encodeHello(nonce,config::HARIS_KEY,frame,sizeof(frame));
-    if(n&&sendRadio(frame,n)){
-      strcpy(currentNonce,nonce);helloAt=now;nextHello=now+config::HARIS_HEARTBEAT_MS+(esp_random()%500);
+    uint32_t challenge=0;while(!challenge)challenge=esp_random();
+    uint8_t frame[oued_sec::frameSizeFor(oued_sec::MSG_HELLO)];
+    auto n=haris::encodeHello(challenge,config::LINK_KEY_WITH_HARRIS,harrisEpoch,nextHarisCounter(),frame,sizeof(frame));
+    if(n&&harrisEpoch&&sendRadio(frame,n)){
+      currentChallenge=challenge;helloAt=now;nextHello=now+config::HARIS_HEARTBEAT_MS+(esp_random()%500);
       ++radioDiag.helloTx;
       Serial.println("HARIS HELLO sent; waiting for Markaz");
     }
   }
-  if(haveAlert&&!expiredPrinted&&now-alertAt>=lastAlert.ttl){
+  if(haveAlert&&!expiredPrinted&&now-alertAt>=lastAlert.ttlMs){
     expiredPrinted=true;
     Serial.printf("HARIS data expired | last_status=%s | level_cm=unavailable | eta_minutes=unavailable\n",
       oued::name(lastAlert.status));
@@ -326,11 +475,24 @@ void harisTestLoop(){
 void setup(){
   Serial.begin(115200);delay(250);do{bootId=esp_random();}while(!bootId);
 #ifdef ROLE_MARKAZ
-  Serial.println("OUED SENTINEL 3.0 | MARKAZ | Raqib JSON -> onboard brain -> MQTT + Haris");
+  Serial.println("OUED SENTINEL 3.2 | MARKAZ | Raqib AES-GCM -> onboard brain -> MQTT/TLS + Haris");
   if(config::TEST_MODE)Serial.println("SERIAL TEST FIXTURE: radio and Haris TX disabled");
   snapshotLock=xSemaphoreCreateMutex();
   if(!snapshotLock){Serial.println("Fatal: snapshot mutex unavailable");for(;;)delay(1000);}
-  if(!config::TEST_MODE){preferences.begin("oued_markaz",false);savedStatus=preferences.getUChar("last_status",0);brain.restore(oued::Status(savedStatus));}
+  if(config::TAMPER_GPIO>=0)pinMode(config::TAMPER_GPIO,INPUT_PULLUP);
+  if(!config::TEST_MODE){
+    preferences.begin("oued_markaz",false);savedStatus=preferences.getUChar("last_status",0);brain.restore(oued::Status(savedStatus));
+    uint32_t storedEpoch=preferences.getULong("sec_epoch",0);
+    if(storedEpoch==UINT32_MAX){Serial.println("[SEC] Markaz epoch exhausted; Harris alerts disabled until reprovisioning");}
+    else{markazEpoch=storedEpoch+1;preferences.putULong("sec_epoch",markazEpoch);}
+    telemetryRx.restore(preferences.getULong("rm_epoch",0),preferences.getULong("rm_ckpt",0));
+    harisRxGuard.restore(preferences.getULong("mh_epoch",0),preferences.getULong("mh_ckpt",0));
+    Serial.printf("[SEC] markaz_epoch=%lu raqib_keys=%s haris_keys=%s tamper_gpio=%d\n",
+      (unsigned long)markazEpoch,
+      keyProvisioned(config::LINK_KEY_WITH_RAQIB,sizeof(config::LINK_KEY_WITH_RAQIB))?"provisioned":"MISSING",
+      keyProvisioned(config::LINK_KEY_WITH_HARRIS,sizeof(config::LINK_KEY_WITH_HARRIS))?"provisioned":"MISSING",
+      config::TAMPER_GPIO);
+  }
   harisInfo.enabled=config::HARIS_ENABLED;
   if(xTaskCreatePinnedToCore(networkTask,"markaz_network",8192,nullptr,1,nullptr,0)!=pdPASS)Serial.println("Network task could not start");
 #elif defined(ROLE_HARIS)
@@ -339,11 +501,24 @@ void setup(){
 #else
   Serial.println("HARIS LINK TEST ONLY | no Wi-Fi, CYD, speaker, camera or relay outputs");
 #endif
-  char keyTag[33]={0};
-  if(haris::mac("OUED3|diagnostic-key-id",config::HARIS_KEY,keyTag)){
-    memcpy(radioDiag.keyId,keyTag,16);radioDiag.keyId[16]=0;
-  }else strcpy(radioDiag.keyId,"hmac_failed");
-  Serial.printf("LINK DIAG revision=3.1.4 chip=%012llX key_id=%s config_id=%s haris_enabled=%d test_mode=%d\n",
+#if defined(ROLE_HARIS) || defined(ROLE_HARIS_TEST)
+  if(config::TAMPER_GPIO>=0)pinMode(config::TAMPER_GPIO,INPUT_PULLUP);
+  {
+    Preferences prefs;
+    if(prefs.begin("oued_sec",false)){
+      uint32_t stored=prefs.getULong("epoch",0);
+      if(stored==UINT32_MAX){Serial.println("[SEC] Harris epoch exhausted; transmission disabled");}
+      else{harrisEpoch=stored+1;prefs.putULong("epoch",harrisEpoch);}
+      prefs.end();
+    }
+  }
+  Serial.printf("[SEC] harris_epoch=%lu link_key=%s tamper_gpio=%d\n",
+    (unsigned long)harrisEpoch,
+    keyProvisioned(config::LINK_KEY_WITH_HARRIS,sizeof(config::LINK_KEY_WITH_HARRIS))?"provisioned":"MISSING",
+    config::TAMPER_GPIO);
+#endif
+  strcpy(radioDiag.keyId,"aes128-gcm");
+  Serial.printf("LINK DIAG revision=3.2.0 chip=%012llX key_id=%s config_id=%s haris_enabled=%d test_mode=%d\n",
     (unsigned long long)ESP.getEfuseMac(),radioDiag.keyId,config::CONFIG_ID,config::HARIS_ENABLED,config::TEST_MODE);
   setupRadio();if(!config::RADIO_ENABLED)Serial.println("LoRa disabled: configure confirmed Raqib settings first");
 #ifdef ROLE_HARIS
@@ -358,12 +533,12 @@ void loop(){
     const uint32_t irq=radio.getIrqFlags();
     const auto event=oued_radio::classify(irq);
     if(event==oued_radio::Event::Packet){
-      size_t n=radio.getPacketLength();char frame[256];
-      int result=n&&n<=255?radio.readData((uint8_t*)frame,n):RADIOLIB_ERR_PACKET_TOO_LONG;
+      size_t n=radio.getPacketLength();uint8_t frame[256];
+      int result=n&&n<=255?radio.readData(frame,n):RADIOLIB_ERR_PACKET_TOO_LONG;
       radioDiag.lastReadCode=result;
       if(result==RADIOLIB_ERR_NONE){
         ++radioDiag.rx;if(!viaDio)++radioDiag.polled;
-        frame[n]=0;lastRadioRx=nowMs();
+        lastRadioRx=nowMs();
         Serial.printf("RADIO RX kind=%s bytes=%u RSSI=%.1f SNR=%.1f via=%s\n",frameKind(frame,n),unsigned(n),radio.getRSSI(),radio.getSNR(),viaDio?"DIO1":"poll");
         handleRadio(frame,n);
       }else{
@@ -385,7 +560,7 @@ void loop(){
     }
   }
 #ifdef ROLE_MARKAZ
-  serialTest();sendHaris();updateSnapshot();
+  serialTest();sendHaris();updateSnapshot();drawMarkazScreen();
 #else
   harisTestLoop();
 #endif

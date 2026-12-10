@@ -12,6 +12,48 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import configure_link as link
 
+def select_compiler(workdir):
+    """Pick a host C++ compiler that supports C++17 std::clamp (the engine
+    needs it). Honors OUED_CXX, then g++, MinGW-w64 and clang++ names."""
+    candidates = []
+    if os.environ.get("OUED_CXX"):
+        candidates.append(os.environ["OUED_CXX"])
+    for name in ("g++", "x86_64-w64-mingw32-g++", "clang++"):
+        found = shutil.which(name)
+        if found and found not in candidates:
+            candidates.append(found)
+    probe = workdir / "probe.cpp"
+    out = workdir / "probe"
+    probe.write_text("#include <algorithm>\nint main(){return std::clamp(1,0,2)-1;}\n")
+    for cxx in candidates:
+        result = subprocess.run([cxx, "-std=c++17", str(probe), "-o", str(out)],
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            return cxx
+    raise AssertionError(
+        "No C++17 host compiler found (g++ >= 7 required for std::clamp; "
+        "set OUED_CXX to override). Tried: " + ", ".join(candidates or ["none on PATH"]))
+
+def compile_native(sources, includes, defines, libs, workdir):
+    cxx = select_compiler(workdir)
+    binary = workdir / "test"
+    base = [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-g"]
+    base += ["-D" + d for d in defines]
+    base += ["-I" + str(p) for p in includes]
+    base += [str(s) for s in sources] + list(libs) + ["-o", str(binary)]
+    last_error = None
+    # Prefer sanitizers where the toolchain supports them (Linux GCC/Clang);
+    # MinGW-w64 typically cannot link libasan, so retry without them.
+    flag_sets = [["-fsanitize=address,undefined", "-fno-omit-frame-pointer"], []]
+    if os.environ.get("OUED_NO_SANITIZE"):
+        flag_sets = [[]]
+    for flags in flag_sets:
+        result = subprocess.run(base + flags, capture_output=True, text=True)
+        if result.returncode == 0:
+            return binary
+        last_error = result.stderr
+    raise AssertionError(f"Native test compilation failed with {cxx}:\n{last_error}")
+
 @pytest.fixture(scope="session")
 def native(tmp_path_factory):
     candidates = [
@@ -21,17 +63,13 @@ def native(tmp_path_factory):
     ]
     inc = next((p for p in candidates if p.is_dir()), None)
     assert inc is not None, "Install firmware dependencies first."
-    binary = tmp_path_factory.mktemp("native_link") / "test"
-    subprocess.run([
-        "g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-g",
-        "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-        "-I" + str(inc), "-I" + str(ROOT / "raqib/include"),
-        "-I" + str(ROOT / "markaz/firmware/include"),
-        str(ROOT / "tests/native_link.cpp"), "-o", str(binary),
-    ], check=True, capture_output=True, text=True)
-    return binary
+    workdir = tmp_path_factory.mktemp("native_link")
+    return compile_native(
+        [ROOT / "tests/native_link.cpp", ROOT / "tests/secure_crypto_host.cpp"],
+        [inc, ROOT / "raqib/include", ROOT / "markaz/firmware/include"],
+        [], [], workdir)
 
-@pytest.mark.parametrize("mode", ["wire", "echo", "audio", "trend", "airtime"])
+@pytest.mark.parametrize("mode", ["wire", "secure", "echo", "audio", "trend", "airtime"])
 def test_actual_cpp_sender_and_receiver(native, mode):
     result = subprocess.run([str(native), mode], text=True, capture_output=True,
                             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
@@ -98,11 +136,24 @@ def test_write_pair_and_credential_separation(tmp_path):
     c = link.adapt_markaz(module.DEFAULTS, profile)
     private = dict(wifi_ssid="PRIVATE_SSID_TEST", wifi_password="PRIVATE_WIFI_PASSWORD_TEST",
                    mqtt_host="192.0.2.42", mqtt_password="PRIVATE_MQTT_PASSWORD_TEST",
-                   haris_key_hex="12" * 32)
+                   mqtt_password_ui="PRIVATE_UI_PASSWORD_TEST",
+                   link_key_hex="34" * 16, haris_key_hex="56" * 16)
     link.write_pair(tmp_path, c, private, profile)
     assert link.check_pair(tmp_path)[0] == profile
     header = (tmp_path / "raqib/include/local_config.h").read_text()
-    assert not any(value in header for value in private.values())
+    # Raqib holds only its pairwise link key: no network credentials at all,
+    # and not the Markaz-Harris key (neither hex nor decimal byte form).
+    assert not any(value in header for value in private.values()
+                   if value not in (private["link_key_hex"],))
+    assert ",".join(str(b) for b in bytes.fromhex(private["haris_key_hex"])) not in header
+    assert "LINK_KEY[16]" in header and "52,52" in header  # 0x34 = 52 decimal
+    markaz_header = (tmp_path / "markaz/firmware/include/local_config.h").read_text()
+    assert "LINK_KEY_WITH_RAQIB" in markaz_header and "LINK_KEY_WITH_HARRIS" in markaz_header
+    assert "MQTT_TLS=false" in markaz_header
+    haris_header = (tmp_path / "markaz/firmware/include/haris_local_config.h").read_text()
+    assert ",".join(str(b) for b in bytes.fromhex(private["haris_key_hex"])) in haris_header
+    assert "PRIVATE_SSID_TEST" not in haris_header and "PRIVATE_MQTT_PASSWORD_TEST" not in haris_header
+    assert ",".join(str(b) for b in bytes.fromhex(private["link_key_hex"])) not in haris_header
     c["broker_host"] = "localhost"  # PC connection is independent from ESP32 address
     link.write_pair(tmp_path, c, private, profile)
     assert list((tmp_path / "markaz/config").glob("*.bak"))
@@ -111,9 +162,51 @@ def test_write_pair_and_credential_separation(tmp_path):
     with pytest.raises(ValueError):
         link.check_pair(tmp_path)
 
-def test_four_field_compatibility_mode():
+def test_legacy_json_radio_mode_removed():
     module = link.load_markaz_module()
     profile = link.make_profile(868, "high", metadata=False)
     c = link.adapt_markaz(module.DEFAULTS, profile)
-    assert c["allow_legacy_json"] and link.verify_pair(c, profile)
-    assert "INCLUDE_METADATA = false" in link.render_raqib(profile)
+    assert c["allow_legacy_json"] is False and link.verify_pair(c, profile)
+    rendered = link.render_raqib(profile, "34" * 16)
+    assert "INCLUDE_METADATA" not in rendered
+    c["allow_legacy_json"] = True
+    with pytest.raises(ValueError):
+        link.verify_pair(c, profile)
+
+def test_key_rotation(tmp_path):
+    (tmp_path / "markaz").mkdir()
+    shutil.copyfile(ROOT / "markaz/configure.py", tmp_path / "markaz/configure.py")
+    module = link.load_markaz_module(tmp_path)
+    profile = link.make_profile(868, "high")
+    c = link.adapt_markaz(module.DEFAULTS, profile)
+    private = dict(wifi_ssid="S", wifi_password="W", mqtt_host="192.0.2.42",
+                   mqtt_password="D", mqtt_password_ui="U",
+                   link_key_hex="34" * 16, haris_key_hex="56" * 16)
+    first = link.write_pair(tmp_path, c, private, profile)
+    second = link.write_pair(tmp_path, c, first, profile, rotate_keys=True)
+    assert second["link_key_hex"] != first["link_key_hex"]
+    assert second["haris_key_hex"] != first["haris_key_hex"]
+    assert second["link_key_hex"] != second["haris_key_hex"]
+    link.check_pair(tmp_path)
+
+def test_secure_copies_are_identical():
+    import hashlib
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest(ROOT / "raqib/include/secure_frame.h") == digest(ROOT / "markaz/firmware/include/secure_frame.h")
+    assert digest(ROOT / "raqib/src/secure_crypto.cpp") == digest(ROOT / "markaz/firmware/src/secure_crypto.cpp")
+
+def test_gcm_vector_matches_openssl(native):
+    crypto = pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    output = subprocess.run([str(native), "vector"], text=True, capture_output=True)
+    assert output.returncode == 0, output.stderr
+    fields = dict(line.split("=", 1) for line in output.stdout.splitlines() if "=" in line)
+    key = bytes(range(16))
+    nonce = bytes.fromhex(fields["NONCE"])
+    aad = bytes.fromhex(fields["FRAME"])[:11]
+    plain = bytes(range(16))
+    expected = AESGCM(key).encrypt(nonce, plain, aad)
+    assert fields["CT"] == expected[:16].hex()
+    assert fields["TAG"] == expected[16:24].hex()  # slide: 8-byte telemetry tag (truncated GCM tag)
+    assert len(bytes.fromhex(fields["FRAME"])) == 11 + 16 + 8  # 35-byte secure frame

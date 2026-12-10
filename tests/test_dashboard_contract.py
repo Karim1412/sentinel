@@ -40,7 +40,11 @@ def test_new_raqib_packet_through_mqtt_and_dashboard(native, tmp_path):
         port = sock.getsockname()[1]
     password = secrets.token_hex(16)
     password_file = tmp_path / "passwords"
-    password_file.write_text("oued_lab:" + passwords.hash(password) + "\n")
+    # Loopback-only test broker over plaintext TCP (TLS production path is
+    # covered in markaz/tests/test_mqtt_http.py::test_real_mqtt_tls_and_http).
+    hashed = passwords.hash(password)
+    password_file.write_text("oued_lab:" + hashed + "\noued_ui:" + hashed + "\n")
+    c.update(mqtt_tls=False)
     broker_config = {
         "listeners": {"default": {"type": "tcp", "bind": f"127.0.0.1:{port}"}},
         "plugins": {

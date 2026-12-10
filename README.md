@@ -46,7 +46,8 @@ You will enter the existing Wi-Fi name, password, computer LAN IPv4, and MQTT cr
 5. Complete the shared radio/sensor setup:
    - Check the hardware markings on BOTH boards. The uploaded teammate code uses 433.92 MHz, while the earlier shopping link describes an 868 MHz variant. “Both are the same” does not determine which band they are.
    - Choose low for the 433/470 MHz hardware family or high for the 868/915 MHz hardware family, and enter the actual matching channel frequency. There is no default frequency.
-   - Both roles get SF6, BW500 kHz, CR4/5, sync 0x12, preamble 8, CRC on, IQ inversion off, explicit header, and 5 dBm TX power.
+   - All roles get SF7, BW125 kHz, CR4/5, sync 0x12, preamble 8, CRC on, IQ inversion off, explicit header, and 14 dBm TX power (SF6/BW500 at 5 dBm lost Harris frames on bench-tested Heltec V3 boards).
+   - The wizard asks whether a Harris board is in use; answer yes to let Markaz send it status.
    - Mark disabled any sensor that is not connected.
    - Enter the sensor-face height above your chosen water zero only if it is measured. Enter all four water warning thresholds or leave all four unknown.
    - Rain dry/wet ADC and quiet/strong microphone dBFS references can remain unknown. Do not enter guessed units or the example sensor values as calibration.

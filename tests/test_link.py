@@ -93,7 +93,8 @@ def test_shared_hardware_profiles(band, frequency):
     assert c["rain_sound_unit"] == "dbfs"
     assert c["radio_confirmed"] and not c["test_mode"] and not c["haris_enabled"]
     assert c["expected_interval_seconds"] * 3 <= c["stale_seconds"]
-    assert module.airtime_seconds(c, 255) * 100 < 10
+    # Largest secure frame on the link: 11-byte header + 20-byte alert payload + 16-byte GCM tag.
+    assert module.airtime_seconds(c, 11 + 20 + 16) * 100 < 10
 
 @pytest.mark.parametrize("band,frequency", [
     ("high", 433.92), ("low", 868), ("high", float("nan")),
@@ -104,7 +105,7 @@ def test_mismatched_hardware_rejected(band, frequency):
         link.make_profile(frequency, band)
 
 @pytest.mark.parametrize("field,value", [
-    ("spreading_factor", 7), ("crc", False), ("bandwidth_khz", 125), ("rain_sound_unit", "index"),
+    ("spreading_factor", 9), ("crc", False), ("bandwidth_khz", 250), ("rain_sound_unit", "index"),
     ("water_unit", "depth_cm"), ("test_mode", True), ("frequency_mhz", 915),
     ("allow_legacy_json", True),
 ])

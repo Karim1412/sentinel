@@ -190,13 +190,19 @@ def init_passwords_docker(c, p):
     users = [(c["mqtt_username"], p["mqtt_password"]),
              (c.get("mqtt_username_ui") or "oued_ui", p["mqtt_password_ui"])]
     payload = "".join(f"{u}:{pw}\n" for u, pw in users)
-    script = ("umask 077; cat > /mosquitto/data/passwords.new && "
-              "mosquitto_passwd -U /mosquitto/data/passwords.new && "
-              "chown mosquitto:mosquitto /mosquitto/data/passwords.new && "
-              "mv /mosquitto/data/passwords.new /mosquitto/data/passwords")
-    command = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "--user", "0", "broker", "sh", "-c", script]
+    # The compose service mounts broker/passwords read-only (and Docker turns a
+    # missing bind source into a directory), so write the file through a
+    # one-off container that mounts the broker folder read-write instead.
+    if passwords_path.is_dir():
+        shutil.rmtree(passwords_path)
+    script = ("umask 077; cat > /work/passwords.new && "
+              "mosquitto_passwd -U /work/passwords.new && "
+              "chown mosquitto:mosquitto /work/passwords.new && "
+              "mv /work/passwords.new /work/passwords")
+    command = ["docker", "run", "--rm", "-i", "-v", f"{passwords_path.parent}:/work",
+               "eclipse-mosquitto:2.0.22", "sh", "-c", script]
     result = subprocess.run(command, cwd=ROOT, input=payload, text=True)
-    return result.returncode == 0
+    return result.returncode == 0 and passwords_path.is_file()
 
 
 def listening(port):

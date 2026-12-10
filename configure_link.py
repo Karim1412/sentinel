@@ -26,9 +26,9 @@ def load_markaz_module(root=ROOT):
     return module
 
 RADIO = {
-    "spreading_factor": 6, "bandwidth_khz": 500, "coding_rate": 5,
+    "spreading_factor": 7, "bandwidth_khz": 125, "coding_rate": 5,
     "sync_word": 18, "preamble_symbols": 8, "crc": True, "invert_iq": False,
-    "tx_dbm": 5, "tx_airtime_percent": 1.0, "expected_interval_seconds": 11,
+    "tx_dbm": 14, "tx_airtime_percent": 1.0, "expected_interval_seconds": 11,
 }
 UNIT_CONTRACT = {
     "humidity_unit": "adc", "raindrop_unit": "adc",
@@ -85,8 +85,8 @@ def render_raqib(profile, link_key_hex):
     key = key_bytes(link_key_hex)
     constants = {
         "RADIO_ENABLED": True, "FREQUENCY_MHZ": float(profile["frequency_mhz"]),
-        "BANDWIDTH_KHZ": 500.0, "SPREADING_FACTOR": 6, "CODING_RATE": 5,
-        "SYNC_WORD": 18, "PREAMBLE": 8, "TX_DBM": 5,
+        "BANDWIDTH_KHZ": float(RADIO["bandwidth_khz"]), "SPREADING_FACTOR": RADIO["spreading_factor"], "CODING_RATE": 5,
+        "SYNC_WORD": 18, "PREAMBLE": 8, "TX_DBM": RADIO["tx_dbm"],
         "CRC": True, "INVERT_IQ": False, "SEND_INTERVAL_MS": 10000, "JITTER_MS": 250,
         "AIRTIME_PERCENT": 1.0,
         **{key.upper() + "_ENABLED": value for key, value in profile["sensors"].items()},
@@ -118,7 +118,7 @@ def make_profile(frequency, band, metadata=True, sensors=None, tamper_gpio=-1):
         "tamper_gpio": tamper_gpio,
     })
 
-def adapt_markaz(old, profile):
+def adapt_markaz(old, profile, haris=False):
     """Preserve networking; clear any earlier synthetic or differently-scaled sensor references."""
     validate_link(profile)
     c = deepcopy(old)
@@ -131,7 +131,7 @@ def adapt_markaz(old, profile):
         mqtt_tls=True, broker_port=8883,
         mqtt_ca_file=c.get("mqtt_ca_file") or "broker/certs/ca.crt",
         allow_legacy_json=False, tamper_gpio=profile["tamper_gpio"], stale_seconds=90,
-        topic_prefix="oued/v3/markaz", haris_enabled=False,
+        topic_prefix="oued/v3/markaz", haris_enabled=bool(haris),
         distance_min_cm=2, distance_max_cm=400, sensor_datum_cm=None,
         warning_cm=None, high_warning_cm=None, urgent_cm=None, overflow_cm=None,
         rain_dry=None, rain_wet=None, sound_quiet=None, sound_strong=None,
@@ -269,7 +269,8 @@ def main():
     tamper_text = input("Enclosure tamper-switch GPIO on Raqib and Markaz (-1 = none wired): ").strip()
     tamper_gpio = int(tamper_text) if tamper_text else -1
     profile = make_profile(frequency, choice, sensors=sensors, tamper_gpio=tamper_gpio)
-    c = adapt_markaz(c, profile)
+    haris_answer = input("Is a Harris alert board in use (Markaz sends it status)? [yes]: ").strip().lower() or "yes"
+    c = adapt_markaz(c, profile, haris=haris_answer in {"yes", "y"})
     tls_answer = input("Use MQTT over TLS? Run broker_setup.py first for certificates [yes]: ").strip().lower() or "yes"
     if tls_answer in {"yes", "y"}:
         c["mqtt_tls"] = True
@@ -297,8 +298,9 @@ def main():
     for key in ("rain_dry", "rain_wet", "sound_quiet", "sound_strong"):
         c[key] = optional_number(key + (" ADC" if key.startswith("rain") else " dBFS"))
     write_pair(ROOT, c, private, profile)
-    print("\nMatching configuration saved: SF6 / BW500 / CR4/5 / sync 0x12 / CRC on / explicit.")
-    print("Raqib sends about every 10–11 s. Markaz stale timeout: 90 s. Harris disabled for link test.")
+    print("\nMatching configuration saved: SF7 / BW125 / CR4/5 / sync 0x12 / CRC on / explicit.")
+    print("Raqib sends about every 10–11 s. Markaz stale timeout: 90 s.")
+    print("Harris status link:", "enabled" if c["haris_enabled"] else "disabled")
     print("Flash Raqib and Markaz separately, then run start_markaz.bat.")
     print("No old ultrasonic baseline or inferred rain calibration has been imported.")
 

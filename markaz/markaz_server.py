@@ -1,0 +1,229 @@
+"""Local gateway/dashboard: records and displays results computed on the Markaz ESP32."""
+from __future__ import annotations
+import argparse
+import csv
+from copy import deepcopy
+from datetime import datetime,timezone
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import io
+import json
+import math
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+import time
+from urllib.parse import urlsplit
+import paho.mqtt.client as mqtt
+from configure import ROOT,load,finite,config_id
+
+ALERTS={'UNKNOWN','MONITORING','WARNING','HIGH_WARNING','URGENT','OVERFLOW'}
+WATER_STATUSES={'waiting_for_raqib','raqib_stale','water_units_required','mounting_datum_required',
+ 'invalid_water_measurement','overflow_threshold_required','threshold_reached','collecting_history',
+ 'unstable_trend','falling_level','no_sustained_rise','beyond_30_minute_projection','conditional_projection'}
+def utc():return datetime.now(timezone.utc).isoformat()
+def bounded(v,lo,hi,nullable=False):return (v is None and nullable) or (finite(v) and lo<=v<=hi)
+def integer(v,lo=0,hi=2**53-1):return type(v) is int and lo<=v<=hi
+def fail_if(condition,reason):
+    if condition:raise ValueError(reason)
+def validate_packet(p,c):
+    fail_if(not isinstance(p,dict),'not_an_object')
+    fail_if(p.get('schema_version')!=3 or p.get('station_id')!='markaz','wrong_schema_or_station')
+    fail_if(p.get('config_id')!=config_id(c),'configuration_mismatch_reflash_markaz')
+    fail_if(type(p.get('test_fixture')) is not bool or p['test_fixture']!=c['test_mode'],'test_live_mismatch')
+    for key in ('boot_id','report_seq','uptime_ms','computed_uptime_ms'):fail_if(not integer(p.get(key)),'invalid_'+key)
+    fail_if(p['boot_id']==0 or not 0<=p['uptime_ms']-p['computed_uptime_ms']<=2000,'stalled_snapshot')
+    for key in ('link','raw','units','rain','water','alert','haris'):fail_if(not isinstance(p.get(key),dict),'missing_'+key)
+    l,raw,r,w,a,h=(p[k] for k in ('link','raw','rain','water','alert','haris'))
+    fail_if(type(l.get('fresh')) is not bool or type(l.get('radio_ready')) is not bool,'invalid_link')
+    fail_if(l.get('transport')!=('USB_TEST' if c['test_mode'] else 'LoRa'),'wrong_transport')
+    fail_if(l.get('integrity') not in {'sequence_checked_unauthenticated','legacy_json_unverified'},'unknown_input_integrity')
+    for k in ('accepted','rejected'):fail_if(not integer(l.get(k)),'invalid_packet_counter')
+    fail_if(not bounded(l.get('sensor_age_ms'),0,2**53-1,True),'invalid_source_age')
+    fail_if(l['fresh'] and (l['sensor_age_ms'] is None or l['sensor_age_ms']>c['stale_seconds']*1000),'inconsistent_freshness')
+    for field,setting in [('humidity','humidity_unit'),('raindrop','raindrop_unit'),('water_level','water_unit'),('rain_sound','rain_sound_unit')]:
+        fail_if(p['units'].get(field)!=c[setting],'unit_mismatch')
+        unit=c[setting];lo,hi=(-120,0) if unit=='dbfs' else (0,4095) if unit=='adc' else (0,100) if unit in ('percent','index') else (0,400) if unit in ('depth_cm','distance_cm') else (-1e6,1e6)
+        fail_if(not bounded(raw.get(field),lo,hi,True),'invalid_'+field)
+        fail_if(not l['fresh'] and raw.get(field) is not None,'stale_raw_value')
+    fail_if(r.get('plate_state') not in {'unknown','dry_like','wet_like'},'invalid_rain_state')
+    fail_if(r.get('rainfall_mm_h') is not None or r.get('intensity_class') is not None or r.get('calibrated_rain_intensity') is not False,'unsupported_rain_intensity')
+    for k in ('wetness_index','sound_activity_index'):fail_if(not bounded(r.get(k),0,100,True),'invalid_relative_index')
+    fail_if(r.get('activity') not in {'unavailable','dry_plate','low','elevated','strong'},'invalid_sound_activity')
+    fail_if(w.get('status') not in WATER_STATUSES or w.get('computed_on')!='markaz_esp32' or
+            w.get('method')!='robust_constant_rise_projection' or w.get('uses_rainfall_intensity') is not False,'invalid_water_method')
+    for k in ('level_cm','freeboard_cm','rise_cm_per_min','eta_minutes','fit_rmse_cm','overflow_cm'):
+        fail_if(w.get(k) is not None and not finite(w[k]),'invalid_'+k)
+    fail_if(w.get('overflow_cm')!=c['overflow_cm'],'overflow_threshold_mismatch')
+    if w.get('level_cm') is not None:
+        fail_if(not l['fresh'] or raw['water_level'] is None or c['water_unit']=='unknown','level_without_measurement')
+        expected=raw['water_level'] if c['water_unit']=='depth_cm' else (c['sensor_datum_cm']-raw['water_level']) if c['sensor_datum_cm'] is not None else math.nan
+        fail_if(not bounded(w['level_cm'],0,400) or not finite(expected) or abs(w['level_cm']-expected)>.05,'invalid_level_conversion')
+        if c['overflow_cm'] is not None:
+            fail_if(not finite(w.get('freeboard_cm')) or abs(w['freeboard_cm']-(c['overflow_cm']-w['level_cm']))>.05,'invalid_freeboard')
+    if w.get('eta_minutes') is not None:
+        fail_if(not bounded(w['eta_minutes'],0,30) or not finite(w.get('level_cm')),'invalid_eta')
+        if w['status']=='threshold_reached':fail_if(w['eta_minutes']!=0 or w['freeboard_cm']>0,'false_overflow')
+        elif w['status']=='conditional_projection':
+            fail_if(not finite(w.get('rise_cm_per_min')) or w['rise_cm_per_min']<=.2 or w['freeboard_cm']<=0 or
+                abs(w['eta_minutes']-w['freeboard_cm']/w['rise_cm_per_min'])>.05,'invalid_projection')
+        else:raise ValueError('eta_status_mismatch')
+    else:fail_if(w['status'] in {'threshold_reached','conditional_projection'},'missing_eta')
+    fail_if(a.get('status') not in ALERTS or a.get('observed_status') not in ALERTS,'invalid_alert')
+    for k in ('held','fresh'):fail_if(type(a.get(k)) is not bool,'invalid_alert_flag')
+    fail_if(a.get('road_relay_command') is not None,'unexpected_relay_command')
+    fail_if(a['fresh'] and (not l['fresh'] or w.get('level_cm') is None),'alert_without_valid_water')
+    if a['observed_status']=='OVERFLOW':fail_if(w['status']!='threshold_reached','alert_without_measured_overflow')
+    if w['status']=='threshold_reached':fail_if(a['status']!='OVERFLOW' or a['observed_status']!='OVERFLOW','overflow_was_downgraded')
+    fail_if(h.get('enabled')!=c['haris_enabled'] or type(h.get('receipt_confirmed')) is not bool,'invalid_haris_state')
+    for k in ('sent_sequence','acknowledged_sequence'):fail_if(not integer(h.get(k)),'invalid_haris_sequence')
+    if h['receipt_confirmed']:fail_if(not h['sent_sequence'] or h['sent_sequence']!=h['acknowledged_sequence'],'wrong_haris_ack')
+    for k in ('display_confirmed','voice_confirmed'):
+        fail_if(h.get(k) is not None and type(h[k]) is not bool,'invalid_haris_confirmation')
+        fail_if(h.get(k) is True and not h['receipt_confirmed'],'execution_without_receipt')
+    return p
+
+class Store:
+    def __init__(self,c,db):
+        self.config=c;self.lock=threading.RLock();self.pending={};self.latest=None
+        self.received_at=0.;self.rtt=0.;self.mqtt_connected=False
+        self.accepted=0;self.rejected=0;self.reason=None;self.identity=None;self.retired_boots=[]
+        self.db=sqlite3.connect(str(db),check_same_thread=False)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('CREATE TABLE IF NOT EXISTS readings(config TEXT,boot INTEGER,packet INTEGER,at_utc TEXT,payload TEXT,PRIMARY KEY(config,boot,packet))')
+        self.db.commit()
+    def issue(self,at=None):
+        now=time.monotonic() if at is None else at
+        with self.lock:
+            self.pending={k:v for k,v in self.pending.items() if 0<=now-v<=8}
+            key=secrets.token_hex(16);self.pending[key]=now;return key
+    def ingest(self,raw,retained=False,at=None):
+        now=time.monotonic() if at is None else at
+        with self.lock:
+            try:
+                fail_if(retained or len(raw)>8192,'retained_or_oversized')
+                p=json.loads(raw);request=p.get('request_id') if isinstance(p,dict) else None
+                issued=self.pending.get(request) if isinstance(request,str) else None
+                fail_if(issued is None or not 0<=now-issued<=8,'not_a_fresh_response')
+                validate_packet(p,self.config)
+                identity=(p['boot_id'],p['report_seq'],p['uptime_ms'])
+                if self.identity:
+                    fail_if(identity[0] in self.retired_boots,'retired_markaz_boot')
+                    if identity[0]==self.identity[0]:fail_if(identity[1]<=self.identity[1] or identity[2]<self.identity[2],'repeated_report')
+                    else:self.retired_boots=(self.retired_boots+[self.identity[0]])[-16:]
+                del self.pending[request];self.identity=identity;self.latest=p;self.received_at=now;self.rtt=now-issued
+                self.accepted+=1;self.reason=None
+                if p['link']['fresh'] and p['link']['accepted']>0:
+                    self.db.execute('INSERT OR IGNORE INTO readings VALUES(?,?,?,?,?)',
+                        (config_id(self.config),p['boot_id'],p['link']['accepted'],utc(),json.dumps(p,allow_nan=False)))
+                    self.db.commit()
+                return True
+            except (ValueError,TypeError,KeyError,OverflowError) as e:
+                self.rejected+=1;self.reason=str(e);return False
+    def status(self,at=None):
+        now=time.monotonic() if at is None else at
+        with self.lock:
+            age=now-self.received_at if self.latest else None
+            connected=bool(self.mqtt_connected and age is not None and 0<=age<=15)
+            p=deepcopy(self.latest);source_age=None
+            if p and p['link']['sensor_age_ms'] is not None:
+                source_age=(p['link']['sensor_age_ms']+p['uptime_ms']-p['computed_uptime_ms'])/1000+max(0,age)+self.rtt
+            live=bool(connected and p['link']['fresh'] and source_age is not None and source_age<=self.config['stale_seconds'])
+            if p and not live:
+                p['link']['fresh']=False
+                for k in p['raw']:p['raw'][k]=None
+                p['rain'].update(plate_state='unknown',wetness_index=None,sound_activity_index=None,activity='unavailable',status='disconnected')
+                for k in ('level_cm','freeboard_cm','rise_cm_per_min','eta_minutes','fit_rmse_cm'):p['water'][k]=None
+                p['water']['status']='raqib_stale' if connected else 'markaz_disconnected'
+                a=p['alert'];a['observed_status']='UNKNOWN';a['fresh']=False;a['voice_id']='sensor_fault'
+                a['held']=a['status'] in {'WARNING','HIGH_WARNING','URGENT','OVERFLOW'}
+                if not a['held']:a['status']='UNKNOWN'
+                a['reason']='last_warning_unconfirmed' if a['held'] else p['water']['status']
+            if p and not connected:
+                p['haris'].update(receipt_confirmed=False,display_confirmed=None,voice_confirmed=None,status='markaz_disconnected')
+            public={k:self.config[k] for k in (*('warning_cm','high_warning_cm','urgent_cm','overflow_cm','stale_seconds','history_seconds'),
+                                              'humidity_unit','raindrop_unit','water_unit','rain_sound_unit','radio_confirmed','test_mode')}
+            return {'version':'3.0.0','server_time_utc':utc(),'live':live,'markaz_connected':connected,
+                    'mqtt_connected':self.mqtt_connected,'source_age_seconds':round(source_age,1) if source_age is not None else None,
+                    'accepted_reports':self.accepted,'rejected_reports':self.rejected,'last_rejection':self.reason,
+                    'config':public,'data':p}
+    def records(self,limit=180):
+        with self.lock:
+            return [(t,json.loads(body)) for t,body in reversed(self.db.execute(
+              'SELECT at_utc,payload FROM readings WHERE config=? ORDER BY rowid DESC LIMIT ?',
+              (config_id(self.config),limit)).fetchall())]
+    def history(self):
+        return [{'at_utc':t,'level_cm':p['water']['level_cm'],'status':p['alert']['status'],
+                 'raindrop':p['raw']['raindrop'],'rain_sound':p['raw']['rain_sound']} for t,p in self.records()]
+    def csv(self):
+        output=io.StringIO();w=csv.writer(output)
+        w.writerow(['received_utc','humidity','raindrop','water_input','rain_sound','level_cm','rise_cm_min','eta_min','status','test_fixture'])
+        for t,p in self.records(10000):w.writerow([t,*[p['raw'][k] for k in ('humidity','raindrop','water_level','rain_sound')],
+            *[p['water'][k] for k in ('level_cm','rise_cm_per_min','eta_minutes')],p['alert']['status'],p['test_fixture']])
+        return output.getvalue()
+    def close(self):
+        with self.lock:self.db.close()
+
+class Bridge:
+    def __init__(self,store,password):
+        self.store=store;self.stop=threading.Event();self.subscribed=threading.Event()
+        self.client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='oued_ui_'+secrets.token_hex(6))
+        self.client.username_pw_set(store.config['mqtt_username'],password)
+        self.client.on_connect=self.on_connect;self.client.on_disconnect=self.on_disconnect
+        self.client.on_message=self.on_message;self.client.on_subscribe=self.on_subscribe
+        self.thread=threading.Thread(target=self.loop,daemon=True)
+    def on_connect(self,c,u,flags,reason,properties):
+        with self.store.lock:self.store.mqtt_connected=not reason.is_failure
+        if not reason.is_failure:c.subscribe(self.store.config['topic_prefix']+'/state',qos=0)
+    def on_subscribe(self,c,u,mid,reasons,properties):
+        if reasons and not any(r.is_failure for r in reasons):self.subscribed.set()
+    def on_disconnect(self,c,u,flags,reason,properties):
+        self.subscribed.clear()
+        with self.store.lock:self.store.mqtt_connected=False;self.store.pending.clear()
+    def on_message(self,c,u,m):
+        if m.topic==self.store.config['topic_prefix']+'/state':self.store.ingest(m.payload,m.retain)
+    def loop(self):
+        while not self.stop.is_set():
+            if self.subscribed.is_set() and self.client.is_connected():
+                self.client.publish(self.store.config['topic_prefix']+'/request',json.dumps({'request_id':self.store.issue()}),qos=0,retain=False)
+            self.stop.wait(2)
+    def start(self):
+        self.client.connect_async(self.store.config['broker_host'],self.store.config['broker_port'],keepalive=15)
+        self.client.loop_start();self.thread.start()
+    def close(self):
+        self.stop.set();self.thread.join(3);self.client.disconnect();self.client.loop_stop()
+
+def handler(store,assets):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path=urlsplit(self.path).path
+            if path=='/api/status':body=json.dumps(store.status(),allow_nan=False).encode();kind='application/json'
+            elif path=='/api/history':body=json.dumps(store.history(),allow_nan=False).encode();kind='application/json'
+            elif path=='/api/export.csv':body=store.csv().encode();kind='text/csv'
+            elif path in ('/','/app.js','/style.css'):
+                file=assets/({'/':'index.html','/app.js':'app.js','/style.css':'style.css'}[path])
+                body=file.read_bytes();kind={'.html':'text/html','.js':'text/javascript','.css':'text/css'}[file.suffix]
+            else:self.send_error(404);return
+            self.send_response(200);self.send_header('Content-Type',kind+'; charset=utf-8')
+            self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+            if path.endswith('.csv'):self.send_header('Content-Disposition','attachment; filename="markaz_readings.csv"')
+            self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        def log_message(self,*args):pass
+    return Handler
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--root',type=Path,default=ROOT)
+    args=parser.parse_args();root=args.root.resolve();c,p=load(root)
+    runs=root/'runs';runs.mkdir(exist_ok=True)
+    store=Store(c,runs/('test.sqlite' if c['test_mode'] else 'markaz.sqlite'));bridge=Bridge(store,p['mqtt_password'])
+    server=ThreadingHTTPServer(('127.0.0.1',c['http_port']),handler(store,root/'dashboard'))
+    print(f"Markaz dashboard: http://127.0.0.1:{c['http_port']} | {'SERIAL TEST' if c['test_mode'] else 'LIVE'}",flush=True)
+    print('Markaz calculates the results. This server records/displays them. Keep this window open.',flush=True)
+    try:bridge.start();server.serve_forever()
+    except KeyboardInterrupt:pass
+    finally:server.server_close();bridge.close();store.close()
+
+if __name__=='__main__':
+    try:main()
+    except (OSError,ValueError) as e:print('Cannot start Markaz:',e);raise SystemExit(1)

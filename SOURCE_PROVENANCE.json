@@ -1,0 +1,10 @@
+{
+  "original_archive": "ESP32_LoRa_Project.rar",
+  "original_archive_sha256": "3d1cf8c66044c923811a1ca63c1da03d0524671fb7c55d744f9e0a658feac4b6",
+  "reviewed_inputs_sha256": {
+    "GUIDE.txt": "056b83d80ae7d3eb50508c3db15caa74efa2f20d1bfb643ed0783c05ab2eafbe",
+    "01_NodeB_Sender/NodeB_Sender.ino": "87795031b25b165bbfc1f31855e24cd9025734fd7bd4047622cc12b84f256793",
+    "02_NodeA_Receiver/NodeA_Receiver.ino": "8c740f87c543be74272f615f97684fd7a6a05315cd795d9712f3b4abca0a68cf"
+  },
+  "markaz_source_archive_sha256": "e80cc4fc5f5088b013ca50d668679f0991458ffdd869a016be1c95ae4afe2649"
+}

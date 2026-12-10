@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "radio_confirmed": false,
+  "frequency_mhz": null,
+  "hardware_band": null,
+  "spreading_factor": 6,
+  "bandwidth_khz": 500,
+  "coding_rate": 5,
+  "sync_word": 18,
+  "preamble_symbols": 8,
+  "crc": true,
+  "invert_iq": false,
+  "tx_dbm": 5,
+  "tx_airtime_percent": 1.0,
+  "expected_interval_seconds": 11,
+  "include_metadata": true,
+  "sensors": {
+    "rain": true,
+    "soil": true,
+    "ultrasonic": true,
+    "microphone": true,
+    "oled": true
+  }
+}

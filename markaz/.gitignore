@@ -1,0 +1,16 @@
+.venv/
+.pio/
+__pycache__/
+.pytest_cache/
+config/local.json
+config/private.json
+config/*.bak
+firmware/include/local_config.h
+runs/
+node_modules/
+*.bak
+*.tmp
+.venv-*/
+.env
+.env.*
+!.env.example
